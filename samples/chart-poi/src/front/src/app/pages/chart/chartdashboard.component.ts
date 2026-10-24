@@ -92,10 +92,10 @@ export class ChartDashboardPage implements OnInit {
         }
       }
 
-      function* iterzip<T, U>(arr1: T[], arr2: U[]): Generator<[T, U]> {
-        const length = Math.min(arr1.length, arr2.length)
+      function* iterzip<T>(arr1: T[], arr2: T[], arr3: T[], arr4: T[]): Generator<[T, T, T, T]> {
+        const length = Math.min(arr1.length, arr2.length, arr3.length, arr4.length)
         for (let i=0; i< length; i++) {
-          yield [arr1[i], arr2[i]]
+          yield [arr1[i], arr2[i], arr3[i], arr4[i]]
         }
       }
 
@@ -104,20 +104,28 @@ export class ChartDashboardPage implements OnInit {
           label: "age vs count",
           data: hist.raws.age.map((x) => x.count),
         }])
+      const education = gen_bar({}, hist.raws.education.map((x) => x.key),
+        [{
+          label: "education vs count",
+          data: hist.raws.education.map((x) => x.count),
+        }])
       const binbar = gen_bar({
         options: {
+          indexAxis: 'y',
           scales: {
             x: { stacked: true, },
             y: { stacked: true, },
           }
         }
-      }, ['black', 'hispanic'],
-        Array.from(iterzip(hist.raws.black, hist.raws.hispanic)).map((arr) => ({ label: arr[0].key, data: arr.map((x) => x.count) }))
+      }, ['black', 'hispanic', 'married', 'nodegree'],
+        Array.from(
+          iterzip(hist.raws.black, hist.raws.hispanic, hist.raws.married, hist.raws.nodegree)
+        ).map((arr) => ({ label: arr[0].key, data: arr.map((x) => x.count) }))
       )
-
 
       return {
         age,
+        education,
         binbar,
       }
     },

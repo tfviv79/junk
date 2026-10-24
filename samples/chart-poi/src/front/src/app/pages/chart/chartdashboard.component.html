@@ -10,12 +10,18 @@
   Loading...
 }
 @if (histDetailResource.hasValue()) {
-<div style="width: 300px;">
-  <chart [config]=histDetailResource.value().age
-    />
-</div>
-<div style="width: 300px;">
-  <chart [config]=histDetailResource.value().binbar
-    />
+<div class="charts">
+  <div style="width: 300px;">
+    <chart [config]=histDetailResource.value().age
+      />
+  </div>
+  <div style="width: 300px;">
+    <chart [config]=histDetailResource.value().education
+      />
+  </div>
+  <div style="width: 300px;">
+    <chart [config]=histDetailResource.value().binbar
+      />
+  </div>
 </div>
 }
