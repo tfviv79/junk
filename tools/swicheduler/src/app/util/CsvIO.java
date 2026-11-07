@@ -11,7 +11,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 追加ライブラリなしの簡易 CSV 読み書き。引用符・カンマ・改行を含むセルに対応。 */
+/** 追加ライブラリなしの簡易 CSV / TSV 読み書き。引用符・区切り文字・改行を含むセルに対応。 */
 public final class CsvIO {
 
     private CsvIO() {}
@@ -47,11 +47,23 @@ public final class CsvIO {
         Files.writeString(path, sb.toString(), StandardCharsets.UTF_8);
     }
 
-    static List<String[]> parse(String text) {
+    /** カンマ区切り。空行は読み飛ばす。 */
+    public static List<String[]> parse(String text) {
+        return parse(text, ',', true);
+    }
+
+    /**
+     * 区切り文字を指定して解析する(TSV なら '\t')。
+     *
+     * @param skipBlankLines true なら空行を無視する。クリップボードの貼り付けでは、空セルだけの行を
+     *                       詰めてしまわないよう false にする。
+     */
+    public static List<String[]> parse(String text, char delimiter, boolean skipBlankLines) {
         List<String[]> rows = new ArrayList<>();
         List<String> row = new ArrayList<>();
         StringBuilder cell = new StringBuilder();
         boolean inQuotes = false;
+        boolean cellStarted = false; // 現在のセルに何か(引用符を含む)書き始めたか
 
         int i = 0;
         int n = text.length();
@@ -71,27 +83,27 @@ public final class CsvIO {
                 } else {
                     cell.append(c);
                 }
-            } else {
-                switch (c) {
-                    case '"' -> inQuotes = true;
-                    case ',' -> {
-                        row.add(cell.toString());
-                        cell.setLength(0);
-                    }
-                    case '\r' -> { /* \r\n の \r は無視 */ }
-                    case '\n' -> {
-                        if (!row.isEmpty() || cell.length() > 0) { // 空行は読み飛ばす
-                            row.add(cell.toString());
-                            rows.add(row.toArray(new String[0]));
-                        }
-                        row.clear();
-                        cell.setLength(0);
-                    }
-                    default -> cell.append(c);
+            } else if (c == '"' && !cellStarted) {
+                inQuotes = true; // 引用符として扱うのはセルの先頭にあるときだけ(5" のような文字はそのまま)
+                cellStarted = true;
+            } else if (c == delimiter) {
+                row.add(cell.toString());
+                cell.setLength(0);
+                cellStarted = false;
+            } else if (c == '\n') {
+                if (!row.isEmpty() || cellStarted || !skipBlankLines) {
+                    row.add(cell.toString());
+                    rows.add(row.toArray(new String[0]));
                 }
+                row.clear();
+                cell.setLength(0);
+                cellStarted = false;
+            } else if (c != '\r') { // \r\n の \r は無視
+                cell.append(c);
+                cellStarted = true;
             }
         }
-        if (!row.isEmpty() || cell.length() > 0) { // 末尾に改行がないファイル
+        if (!row.isEmpty() || cellStarted) { // 末尾に改行がないデータ
             row.add(cell.toString());
             rows.add(row.toArray(new String[0]));
         }

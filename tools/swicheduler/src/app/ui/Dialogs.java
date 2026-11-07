@@ -40,6 +40,10 @@ final class Dialogs {
         return file.toPath();
     }
 
+    static void info(Component parent, String message) {
+        JOptionPane.showMessageDialog(parent, message, "お知らせ", JOptionPane.INFORMATION_MESSAGE);
+    }
+
     static void error(Component parent, String message) {
         JOptionPane.showMessageDialog(parent, message, "エラー", JOptionPane.ERROR_MESSAGE);
     }

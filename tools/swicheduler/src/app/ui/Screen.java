@@ -1,10 +1,14 @@
 package app.ui;
 
+import java.awt.HeadlessException;
+import java.awt.Toolkit;
 import java.awt.event.ActionEvent;
+import java.awt.event.InputEvent;
 import java.util.List;
 import javax.swing.AbstractAction;
 import javax.swing.Action;
 import javax.swing.JComponent;
+import javax.swing.KeyStroke;
 
 /**
  * メニューから切り替える 1 画面分の契約。
@@ -54,5 +58,21 @@ interface Screen {
                 body.run();
             }
         };
+    }
+
+    /** ショートカット付きの Action を作る。 */
+    static Action action(String name, KeyStroke accelerator, Runnable body) {
+        Action a = action(name, body);
+        a.putValue(Action.ACCELERATOR_KEY, accelerator);
+        return a;
+    }
+
+    /** OS 標準のショートカット修飾キー(Windows/Linux は Ctrl、Mac は Cmd)。 */
+    static int shortcutMask() {
+        try {
+            return Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+        } catch (HeadlessException e) {
+            return InputEvent.CTRL_DOWN_MASK;
+        }
     }
 }

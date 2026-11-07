@@ -2,6 +2,11 @@ package app.ui;
 
 import app.util.CsvIO;
 import java.awt.BorderLayout;
+import java.awt.Toolkit;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.datatransfer.Transferable;
+import java.awt.datatransfer.UnsupportedFlavorException;
+import java.awt.event.KeyEvent;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -11,6 +16,7 @@ import javax.swing.Action;
 import javax.swing.JOptionPane;
 import javax.swing.JScrollPane;
 import javax.swing.JTable;
+import javax.swing.KeyStroke;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.table.TableModel;
 
@@ -26,6 +32,8 @@ public class CsvPanel extends DocumentPanel {
         table.setFillsViewportHeight(true);
         // フォーカスが外れたら編集中のセルを確定する(メニュー操作や画面切り替えで編集内容が失われない)
         table.putClientProperty("terminateEditOnFocusLost", Boolean.TRUE);
+        // JTable 標準の貼り付けは何もしないので、Ctrl+V (Mac は Cmd+V) を TSV 貼り付けに差し替える
+        table.getActionMap().put("paste", Screen.action("paste", this::paste));
         // 編集されたら未保存フラグを立てる(サンプル読み込み後に登録する)
         model.addTableModelListener(e -> markDirty());
 
@@ -45,6 +53,8 @@ public class CsvPanel extends DocumentPanel {
     @Override
     public List<Action> operations() {
         return List.of(
+                Screen.action("貼り付け (TSV)",
+                        KeyStroke.getKeyStroke(KeyEvent.VK_V, Screen.shortcutMask()), this::paste),
                 Screen.action("行追加", this::addRow),
                 Screen.action("行削除", this::deleteRows),
                 Screen.action("列追加...", this::addColumn));
@@ -78,6 +88,65 @@ public class CsvPanel extends DocumentPanel {
         String name = JOptionPane.showInputDialog(this, "列名を入力してください");
         if (name != null && !name.isBlank()) {
             model.addColumn(name.trim());
+        }
+    }
+
+    /**
+     * クリップボードの TSV(Excel やスプレッドシートからのコピー)を、選択中のセルを左上にして貼り付ける。
+     * 行や列が足りなければ自動で増やす。
+     */
+    private void paste() {
+        commitEdits();
+        String text;
+        try {
+            Transferable t = Toolkit.getDefaultToolkit().getSystemClipboard().getContents(null);
+            if (t == null || !t.isDataFlavorSupported(DataFlavor.stringFlavor)) {
+                return;
+            }
+            text = (String) t.getTransferData(DataFlavor.stringFlavor);
+        } catch (UnsupportedFlavorException | IOException | IllegalStateException e) {
+            Dialogs.error(this, "クリップボードを読み取れませんでした: " + e.getMessage());
+            return;
+        }
+        pasteText(text);
+    }
+
+    /** paste() の本体。テキストを TSV として解析して貼り付ける。 */
+    void pasteText(String text) {
+        List<String[]> cells = CsvIO.parse(text, '\t', false); // 空セルだけの行も詰めない
+        if (cells.isEmpty()) {
+            return;
+        }
+        int viewRow = Math.max(table.getSelectedRow(), 0); // 選択がなければ左上から
+        int viewCol = Math.max(table.getSelectedColumn(), 0);
+        int viewRows = table.getRowCount();
+
+        // 構造を変える前に、貼り付け先のモデル行を確定しておく(並べ替え中でもズレない)。-1 は「新しい行を追加」
+        int[] targetRows = new int[cells.size()];
+        for (int i = 0; i < targetRows.length; i++) {
+            targetRows[i] = viewRow + i < viewRows ? table.convertRowIndexToModel(viewRow + i) : -1;
+        }
+        int startCol = model.getColumnCount() == 0 ? 0 : table.convertColumnIndexToModel(viewCol);
+        int neededCols = 0;
+        for (String[] r : cells) {
+            neededCols = Math.max(neededCols, r.length);
+        }
+        while (model.getColumnCount() < startCol + neededCols) {
+            model.addColumn("列" + (model.getColumnCount() + 1));
+        }
+
+        for (int i = 0; i < cells.size(); i++) {
+            int modelRow = targetRows[i];
+            if (modelRow < 0) {
+                Object[] blank = new Object[model.getColumnCount()];
+                Arrays.fill(blank, "");
+                model.addRow(blank);
+                modelRow = model.getRowCount() - 1;
+            }
+            String[] src = cells.get(i);
+            for (int j = 0; j < src.length; j++) {
+                model.setValueAt(src[j], modelRow, startCol + j);
+            }
         }
     }
 
