@@ -2,88 +2,58 @@ package app.ui;
 
 import app.util.CsvIO;
 import java.awt.BorderLayout;
-import java.awt.FlowLayout;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import javax.swing.JButton;
-import javax.swing.JLabel;
+import javax.swing.Action;
 import javax.swing.JOptionPane;
-import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTable;
-import javax.swing.border.EmptyBorder;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.table.TableModel;
 
-/** CSV をテーブルで表示・編集・保存するパネル。 */
-public class CsvPanel extends JPanel {
+/** CSV をテーブルで表示・編集・保存する画面。操作はメニュー(ファイル/操作)から行う。 */
+public class CsvPanel extends DocumentPanel {
 
     private final DefaultTableModel model = new DefaultTableModel();
     private final JTable table = new JTable(model);
-    private final JLabel fileLabel = new JLabel();
-
-    private Path currentFile; // null = 未保存の新規データ
-    private boolean dirty;
 
     public CsvPanel() {
-        super(new BorderLayout(4, 4));
-        setBorder(new EmptyBorder(8, 8, 8, 8));
-
         loadSample();
         table.setAutoCreateRowSorter(true); // 見出しクリックで並べ替え(表示のみ。保存順は変わらない)
         table.setFillsViewportHeight(true);
+        // フォーカスが外れたら編集中のセルを確定する(メニュー操作や画面切り替えで編集内容が失われない)
+        table.putClientProperty("terminateEditOnFocusLost", Boolean.TRUE);
         // 編集されたら未保存フラグを立てる(サンプル読み込み後に登録する)
-        model.addTableModelListener(e -> {
-            dirty = true;
-            updateFileLabel();
-        });
+        model.addTableModelListener(e -> markDirty());
 
-        add(createToolBar(), BorderLayout.NORTH);
         add(new JScrollPane(table), BorderLayout.CENTER);
-        updateFileLabel();
     }
 
-    /** 折れ線グラフなど、他のパネルとデータを共有するために公開する。 */
+    /** 折れ線グラフなど、他の画面とデータを共有するために公開する。 */
     public TableModel getTableModel() {
         return model;
     }
 
-    public boolean isDirty() {
-        return dirty;
+    @Override
+    public String title() {
+        return "CSV 編集";
     }
 
-    // ---- UI ----
-
-    private JPanel createToolBar() {
-        JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
-        bar.add(button("開く...", this::open));
-        bar.add(button("保存", this::save));
-        bar.add(button("名前を付けて保存...", this::saveAs));
-        bar.add(button("行追加", this::addRow));
-        bar.add(button("行削除", this::deleteRows));
-        bar.add(button("列追加", this::addColumn));
-        bar.add(fileLabel);
-        return bar;
-    }
-
-    private JButton button(String text, Runnable action) {
-        JButton b = new JButton(text);
-        b.addActionListener(e -> action.run());
-        return b;
-    }
-
-    private void updateFileLabel() {
-        String name = currentFile == null ? "(新規)" : currentFile.getFileName().toString();
-        fileLabel.setText("  " + name + (dirty ? " *" : ""));
+    @Override
+    public List<Action> operations() {
+        return List.of(
+                Screen.action("行追加", this::addRow),
+                Screen.action("行削除", this::deleteRows),
+                Screen.action("列追加...", this::addColumn));
     }
 
     // ---- 編集操作 ----
 
     private void addRow() {
-        stopEditing();
+        commitEdits();
         Object[] row = new Object[model.getColumnCount()];
         Arrays.fill(row, "");
         model.addRow(row);
@@ -92,7 +62,7 @@ public class CsvPanel extends JPanel {
     }
 
     private void deleteRows() {
-        stopEditing();
+        commitEdits();
         int[] rows = table.getSelectedRows();
         for (int i = 0; i < rows.length; i++) {
             rows[i] = table.convertRowIndexToModel(rows[i]); // 並べ替え中でも正しい行を消す
@@ -104,14 +74,15 @@ public class CsvPanel extends JPanel {
     }
 
     private void addColumn() {
-        stopEditing();
+        commitEdits();
         String name = JOptionPane.showInputDialog(this, "列名を入力してください");
         if (name != null && !name.isBlank()) {
             model.addColumn(name.trim());
         }
     }
 
-    private void stopEditing() {
+    @Override
+    protected void commitEdits() {
         if (table.isEditing()) {
             table.getCellEditor().stopCellEditing();
         }
@@ -119,65 +90,36 @@ public class CsvPanel extends JPanel {
 
     // ---- ファイル入出力 ----
 
-    private void open() {
-        Path path = Dialogs.chooseCsv(this, false);
-        if (path != null) {
-            load(path);
+    @Override
+    protected void loadFrom(Path path) throws IOException {
+        List<String[]> rows = CsvIO.read(path);
+        if (rows.isEmpty()) {
+            throw new IOException("空のファイルです");
         }
-    }
-
-    private void load(Path path) {
-        try {
-            List<String[]> rows = CsvIO.read(path);
-            if (rows.isEmpty()) {
-                Dialogs.error(this, "空のファイルです");
-                return;
-            }
-            if (table.isEditing()) {
-                table.getCellEditor().cancelCellEditing();
-            }
-            int cols = 0;
-            for (String[] r : rows) {
-                cols = Math.max(cols, r.length);
-            }
-            String[] header = rows.get(0);
-            Object[] columnNames = new Object[cols];
+        if (table.isEditing()) {
+            table.getCellEditor().cancelCellEditing();
+        }
+        int cols = 0;
+        for (String[] r : rows) {
+            cols = Math.max(cols, r.length);
+        }
+        String[] header = rows.get(0);
+        Object[] columnNames = new Object[cols];
+        for (int c = 0; c < cols; c++) {
+            columnNames[c] = c < header.length ? header[c] : "列" + (c + 1);
+        }
+        Object[][] data = new Object[rows.size() - 1][cols];
+        for (int r = 1; r < rows.size(); r++) {
+            String[] src = rows.get(r);
             for (int c = 0; c < cols; c++) {
-                columnNames[c] = c < header.length ? header[c] : "列" + (c + 1);
+                data[r - 1][c] = c < src.length ? src[c] : "";
             }
-            Object[][] data = new Object[rows.size() - 1][cols];
-            for (int r = 1; r < rows.size(); r++) {
-                String[] src = rows.get(r);
-                for (int c = 0; c < cols; c++) {
-                    data[r - 1][c] = c < src.length ? src[c] : "";
-                }
-            }
-            model.setDataVector(data, columnNames);
-            currentFile = path;
-            dirty = false;
-            updateFileLabel();
-        } catch (IOException e) {
-            Dialogs.error(this, "読み込みに失敗しました: " + e.getMessage());
         }
+        model.setDataVector(data, columnNames);
     }
 
-    private void save() {
-        if (currentFile == null) {
-            saveAs();
-        } else {
-            write(currentFile);
-        }
-    }
-
-    private void saveAs() {
-        Path path = Dialogs.chooseCsv(this, true);
-        if (path != null) {
-            write(path);
-        }
-    }
-
-    private void write(Path path) {
-        stopEditing();
+    @Override
+    protected void writeTo(Path path) throws IOException {
         List<String[]> rows = new ArrayList<>();
         int cols = model.getColumnCount();
         String[] header = new String[cols];
@@ -193,14 +135,7 @@ public class CsvPanel extends JPanel {
             }
             rows.add(row);
         }
-        try {
-            CsvIO.write(path, rows);
-            currentFile = path;
-            dirty = false;
-            updateFileLabel();
-        } catch (IOException e) {
-            Dialogs.error(this, "保存に失敗しました: " + e.getMessage());
-        }
+        CsvIO.write(path, rows);
     }
 
     // ---- 初期サンプルデータ ----

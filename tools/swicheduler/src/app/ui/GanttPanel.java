@@ -5,7 +5,6 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Cursor;
 import java.awt.Dimension;
-import java.awt.FlowLayout;
 import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
@@ -23,23 +22,20 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import javax.swing.JButton;
+import javax.swing.Action;
 import javax.swing.JComponent;
-import javax.swing.JLabel;
-import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
 import javax.swing.JTable;
 import javax.swing.UIManager;
-import javax.swing.border.EmptyBorder;
 import javax.swing.table.AbstractTableModel;
 
 /**
- * ガントチャートの表示・編集・保存パネル。
+ * ガントチャートの表示・編集・保存画面。操作はメニュー(ファイル/操作)から行う。
  * 編集方法は 2 通り: 下の表でセルを編集する / 上のチャートでバーをドラッグして日付をずらす。
  * 保存形式は「タスク名,開始,終了」の CSV(日付は yyyy-MM-dd)。
  */
-public class GanttPanel extends JPanel {
+public class GanttPanel extends DocumentPanel {
 
     /** 1 つのタスク。終了日は「その日を含む」。 */
     static final class Task {
@@ -57,64 +53,37 @@ public class GanttPanel extends JPanel {
     private final TaskTableModel model = new TaskTableModel();
     private final JTable table = new JTable(model);
     private final GanttChart chart = new GanttChart();
-    private final JLabel fileLabel = new JLabel();
-
-    private Path currentFile;
-    private boolean dirty;
 
     public GanttPanel() {
-        super(new BorderLayout(4, 4));
-        setBorder(new EmptyBorder(8, 8, 8, 8));
-
         model.setTasks(sampleTasks());
         table.setFillsViewportHeight(true);
+        // フォーカスが外れたら編集中のセルを確定する
+        table.putClientProperty("terminateEditOnFocusLost", Boolean.TRUE);
         chart.recomputeRange();
-        model.addTableModelListener(e -> {
-            dirty = true;
-            updateFileLabel();
-        });
+        model.addTableModelListener(e -> markDirty());
 
         JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT,
                 new JScrollPane(chart), new JScrollPane(table));
         split.setResizeWeight(0.65);
-
-        add(createToolBar(), BorderLayout.NORTH);
         add(split, BorderLayout.CENTER);
-        updateFileLabel();
     }
 
-    public boolean isDirty() {
-        return dirty;
+    @Override
+    public String title() {
+        return "ガントチャート";
     }
 
-    // ---- UI ----
-
-    private JPanel createToolBar() {
-        JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
-        bar.add(button("開く...", this::open));
-        bar.add(button("保存", this::save));
-        bar.add(button("名前を付けて保存...", this::saveAs));
-        bar.add(button("タスク追加", this::addTask));
-        bar.add(button("タスク削除", this::deleteTasks));
-        bar.add(fileLabel);
-        return bar;
-    }
-
-    private JButton button(String text, Runnable action) {
-        JButton b = new JButton(text);
-        b.addActionListener(e -> action.run());
-        return b;
-    }
-
-    private void updateFileLabel() {
-        String name = currentFile == null ? "(新規)" : currentFile.getFileName().toString();
-        fileLabel.setText("  " + name + (dirty ? " *" : ""));
+    @Override
+    public List<Action> operations() {
+        return List.of(
+                Screen.action("タスク追加", this::addTask),
+                Screen.action("タスク削除", this::deleteTasks));
     }
 
     // ---- 編集操作 ----
 
     private void addTask() {
-        stopEditing();
+        commitEdits();
         LocalDate today = LocalDate.now();
         model.addTask(new Task("新しいタスク", today, today.plusDays(2)));
         int last = model.getRowCount() - 1;
@@ -122,7 +91,7 @@ public class GanttPanel extends JPanel {
     }
 
     private void deleteTasks() {
-        stopEditing();
+        commitEdits();
         int[] rows = table.getSelectedRows();
         Arrays.sort(rows);
         for (int i = rows.length - 1; i >= 0; i--) { // 後ろから消す
@@ -130,7 +99,8 @@ public class GanttPanel extends JPanel {
         }
     }
 
-    private void stopEditing() {
+    @Override
+    protected void commitEdits() {
         if (table.isEditing()) {
             table.getCellEditor().stopCellEditing();
         }
@@ -138,77 +108,42 @@ public class GanttPanel extends JPanel {
 
     // ---- ファイル入出力 ----
 
-    private void open() {
-        Path path = Dialogs.chooseCsv(this, false);
-        if (path != null) {
-            load(path);
-        }
-    }
-
-    private void load(Path path) {
-        try {
-            List<String[]> rows = CsvIO.read(path);
-            List<Task> tasks = new ArrayList<>();
-            int skipped = 0;
-            for (int i = 1; i < rows.size(); i++) { // 1行目は見出し
-                String[] r = rows.get(i);
-                try {
-                    LocalDate start = LocalDate.parse(r[1].trim());
-                    LocalDate end = LocalDate.parse(r[2].trim());
-                    if (end.isBefore(start)) {
-                        end = start;
-                    }
-                    tasks.add(new Task(r[0], start, end));
-                } catch (DateTimeParseException | ArrayIndexOutOfBoundsException e) {
-                    skipped++;
+    @Override
+    protected void loadFrom(Path path) throws IOException {
+        List<String[]> rows = CsvIO.read(path);
+        List<Task> tasks = new ArrayList<>();
+        int skipped = 0;
+        for (int i = 1; i < rows.size(); i++) { // 1行目は見出し
+            String[] r = rows.get(i);
+            try {
+                LocalDate start = LocalDate.parse(r[1].trim());
+                LocalDate end = LocalDate.parse(r[2].trim());
+                if (end.isBefore(start)) {
+                    end = start;
                 }
+                tasks.add(new Task(r[0], start, end));
+            } catch (DateTimeParseException | ArrayIndexOutOfBoundsException e) {
+                skipped++;
             }
-            if (table.isEditing()) {
-                table.getCellEditor().cancelCellEditing();
-            }
-            model.setTasks(tasks);
-            chart.recomputeRange();
-            currentFile = path;
-            dirty = false;
-            updateFileLabel();
-            if (skipped > 0) {
-                Dialogs.error(this, skipped + " 行は日付を読み取れず、読み飛ばしました。");
-            }
-        } catch (IOException e) {
-            Dialogs.error(this, "読み込みに失敗しました: " + e.getMessage());
+        }
+        if (table.isEditing()) {
+            table.getCellEditor().cancelCellEditing();
+        }
+        model.setTasks(tasks);
+        chart.recomputeRange();
+        if (skipped > 0) {
+            Dialogs.error(this, skipped + " 行は日付を読み取れず、読み飛ばしました。");
         }
     }
 
-    private void save() {
-        if (currentFile == null) {
-            saveAs();
-        } else {
-            write(currentFile);
-        }
-    }
-
-    private void saveAs() {
-        Path path = Dialogs.chooseCsv(this, true);
-        if (path != null) {
-            write(path);
-        }
-    }
-
-    private void write(Path path) {
-        stopEditing();
+    @Override
+    protected void writeTo(Path path) throws IOException {
         List<String[]> rows = new ArrayList<>();
         rows.add(new String[] {"タスク名", "開始", "終了"});
         for (Task t : model.getTasks()) {
             rows.add(new String[] {t.name, t.start.toString(), t.end.toString()});
         }
-        try {
-            CsvIO.write(path, rows);
-            currentFile = path;
-            dirty = false;
-            updateFileLabel();
-        } catch (IOException e) {
-            Dialogs.error(this, "保存に失敗しました: " + e.getMessage());
-        }
+        CsvIO.write(path, rows);
     }
 
     private static List<Task> sampleTasks() {

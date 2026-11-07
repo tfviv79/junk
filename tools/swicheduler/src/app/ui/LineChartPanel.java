@@ -7,6 +7,7 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.geom.Path2D;
+import javax.swing.JComponent;
 import javax.swing.JPanel;
 import javax.swing.UIManager;
 import javax.swing.table.TableModel;
@@ -16,7 +17,7 @@ import javax.swing.table.TableModel;
  * 1列目 = X軸ラベル、2列目以降 = 数値の系列。数値にできないセルは欠損として線を途切れさせる。
  * モデルが変更されると自動で再描画される。
  */
-public class LineChartPanel extends JPanel {
+public class LineChartPanel extends JPanel implements Screen {
 
     private static final Color[] COLORS = {
         new Color(0x1f77b4), new Color(0xd62728), new Color(0x2ca02c),
@@ -36,6 +37,16 @@ public class LineChartPanel extends JPanel {
         setOpaque(true);
         setBackground(UIManager.getColor("Table.background"));
         model.addTableModelListener(e -> repaint());
+    }
+
+    @Override
+    public String title() {
+        return "折れ線グラフ";
+    }
+
+    @Override
+    public JComponent component() {
+        return this;
     }
 
     @Override
