@@ -15,5 +15,5 @@ find src/ -type f -name "*.java" > ${SRCLIST}
 
 
 javac -encoding UTF-8 -d ${CLS_DIR} @${SRCLIST}
-jar cfm swicheduler.jar manifest.txt -C ${CLS_DIR} .
+jar cfm ${OUT_DIR}/swicheduler.jar manifest.txt -C ${CLS_DIR} .
 echo "built: swicheduler.jar"

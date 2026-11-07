@@ -1,1 +1,1 @@
-java -jar swicheduler.jar
+java -jar out/swicheduler.jar
