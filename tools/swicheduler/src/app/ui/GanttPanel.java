@@ -1,13 +1,15 @@
 package app.ui;
 
-import app.util.CsvIO;
+import app.domain.Project;
+import app.domain.Task;
+import app.domain.WbsEditor;
+import app.domain.WbsTree;
 import java.awt.BasicStroke;
+import java.awt.AlphaComposite;
 import java.awt.BorderLayout;
 import java.awt.Color;
-import java.awt.Component;
 import java.awt.Cursor;
 import java.awt.Dimension;
-import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
@@ -17,116 +19,93 @@ import java.awt.Shape;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.geom.Path2D;
-import java.io.IOException;
-import java.nio.file.Path;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.function.Consumer;
-import java.util.regex.Pattern;
 import javax.swing.Action;
 import javax.swing.JComponent;
-import javax.swing.JOptionPane;
+import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTable;
 import javax.swing.JViewport;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
-import javax.swing.border.EmptyBorder;
 import javax.swing.table.AbstractTableModel;
-import javax.swing.table.DefaultTableCellRenderer;
-import javax.swing.table.TableModel;
 
 /**
- * ガントチャートの表示・編集・保存画面。
+ * ガントチャート。1 行に、予定のバー(上段・進捗つき)と実績のバー(下段)を並べて予実を比べられる。
  *
  * <ul>
- *   <li>左のグリッド(ID・タスク名・開始・終了・依存)は横スクロールしても固定される。</li>
- *   <li>ID の「.」区切りが親子を表す(1.2 の親は 1)。親は折りたたみ/展開できる。</li>
- *   <li>「依存」列に先行タスクの ID をカンマ区切りで書くと、先行タスクの終了から矢印で結ばれる。</li>
- *   <li>バーは本体をドラッグで移動、左右の端をドラッグで期間を伸縮できる。日付の目盛りは 1 日単位。</li>
+ *   <li>バーの本体をドラッグで移動、左右の端をドラッグで期間を伸縮(担当が付いたタスクは工数が変わる)。
+ *       依存元を動かすと依存先も連動する。親タスクのバーは子から自動計算されるので動かせない。</li>
+ *   <li>バーにマウスを乗せると右端に丸いつまみが出る。そこから別のバーへドラッグすると依存関係ができる
+ *       (ドラッグ元のバーの終了後に、ドロップ先のバーが始まる)。</li>
+ *   <li>左のグリッドは横スクロールしても固定される。▼/▶ で親子を折りたたみ・展開できる。</li>
  * </ul>
- * 保存形式は「ID,タスク名,開始,終了,依存」の CSV(日付は yyyy-MM-dd)。
  */
-public class GanttPanel extends DocumentPanel {
+public final class GanttPanel extends JPanel implements Screen {
 
-    /** 1 つのタスク。終了日は「その日を含む」。 */
-    static final class Task {
-        String id;
-        String name;
-        LocalDate start;
-        LocalDate end;
-        final List<String> deps = new ArrayList<>(); // 先行タスク(先に終わらせるタスク)の ID
-
-        Task(String id, String name, LocalDate start, LocalDate end) {
-            this.id = id;
-            this.name = name;
-            this.start = start;
-            this.end = end;
-        }
-    }
-
-    private enum DragMode { MOVE, RESIZE_START, RESIZE_END }
+    private enum DragMode { MOVE, RESIZE_START, RESIZE_END, LINK, NONE }
 
     private record Hit(int row, DragMode mode) { }
 
-    private static final Pattern ID_PATTERN = Pattern.compile("[A-Za-z0-9]+(\\.[A-Za-z0-9]+)*");
-
-    private static final int ROW_H = 28;
+    private static final int ROW_H = 34;
     private static final int HEADER_H = 48; // 年月 / 日 / 曜日 の 3 段
     private static final int DAY_W = 24;    // 1 日の幅(日単位)
     private static final int EDGE = 6;      // バーの端をつかめる幅
-    private static final int TREE_PAD = 4;
-    private static final int INDENT = 14;
-    private static final int TOGGLE = 14;
+    private static final int PLAN_Y = 5;    // 予定バーの上端(行の中での位置)
+    private static final int PLAN_H = 12;
+    private static final int ACTUAL_Y = 21; // 実績バーの上端
+    private static final int ACTUAL_H = 8;
+    private static final int HANDLE_GAP = 8; // バー右端からつまみの中心まで
+    private static final int HANDLE_R = 5;
 
-    private static final int COL_ID = 0;
-    private static final int COL_NAME = 1;
-    private static final int COL_START = 2;
-    private static final int COL_END = 3;
-    private static final int COL_DEPS = 4;
+    private static final Color PLAN_COLOR = new Color(0x7fb2e5);
+    private static final Color PROGRESS_COLOR = new Color(0x2f6fb0);
+    private static final Color SUMMARY_COLOR = new Color(0x34495e);
+    private static final Color ACTUAL_OK = new Color(0x2ca02c);
+    private static final Color ACTUAL_LATE = new Color(0xd62728);
+    private static final Color ARROW_COLOR = new Color(0x555555);
 
-    private final GanttModel model = new GanttModel();
+    private final ProjectSession session;
+    private WbsTree tree = WbsTree.of(List.of());
+    private List<Task> rows = List.of();
+
+    private final GridModel gridModel = new GridModel();
     // 行ヘッダーとして使うので、スクロールはチャート側に任せる(ずれ防止)
-    private final JTable table = new JTable(model) {
+    private final JTable table = new JTable(gridModel) {
         @Override
         public void scrollRectToVisible(Rectangle r) { }
     };
-    private final GanttChart chart = new GanttChart();
+    private final Chart chart = new Chart();
     private final DateHeader dateHeader = new DateHeader();
+    private final JScrollPane scroll = new JScrollPane(chart);
 
-    public GanttPanel() {
-        model.setErrorHandler(msg ->
-                // セルエディタの確定処理中にダイアログを出すと再入するので、確定後に表示する
-                SwingUtilities.invokeLater(() -> Dialogs.error(this, msg)));
-        model.setTasks(sampleTasks());
-        configureTable();
-        chart.recomputeRange();
-        // 折りたたみ/展開は表示だけの変更なので、未保存扱いにしない
-        model.addTableModelListener(e -> {
-            if (!model.isViewOnlyChange()) {
-                markDirty();
-            }
-        });
+    public GanttPanel(ProjectSession session) {
+        super(new BorderLayout());
+        this.session = session;
+
+        table.setRowHeight(ROW_H);
+        table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        table.getTableHeader().setReorderingAllowed(false);
+        int[] widths = {52, 170, 70};
+        for (int i = 0; i < widths.length; i++) {
+            table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
+            table.getColumnModel().getColumn(i).setWidth(widths[i]);
+        }
+        table.getColumnModel().getColumn(1).setCellRenderer(new TreeNameRenderer(gridModel));
+        TreeNameRenderer.installToggle(table, 1, gridModel, row -> session.toggleCollapsed(rows.get(row).id));
         table.getSelectionModel().addListSelectionListener(e -> {
             chart.repaint();
             int lead = table.getSelectionModel().getLeadSelectionIndex();
-            if (lead >= 0 && lead < model.getRowCount()) {
+            if (lead >= 0 && lead < rows.size()) {
                 chart.scrollToRow(lead);
             }
         });
 
         // 左のグリッドを「行ヘッダー」にすると、横スクロールしても固定され、縦スクロールは連動する
-        JScrollPane scroll = new JScrollPane(chart);
         scroll.setColumnHeaderView(dateHeader);
         scroll.setRowHeaderView(table);
         scroll.setCorner(JScrollPane.UPPER_LEFT_CORNER, table.getTableHeader());
@@ -136,11 +115,10 @@ public class GanttPanel extends DocumentPanel {
         scroll.getRowHeader().setBackground(UIManager.getColor("Table.background"));
         scroll.getColumnHeader().setScrollMode(JViewport.SIMPLE_SCROLL_MODE); // 月ラベルを追従させるため
         add(scroll, BorderLayout.CENTER);
-    }
+        add(new Legend(), BorderLayout.SOUTH);
 
-    /** テスト用: 表モデル(表示中の行)を返す。 */
-    TableModel getTableModel() {
-        return model;
+        session.addListener(this::refresh);
+        refresh();
     }
 
     @Override
@@ -149,491 +127,41 @@ public class GanttPanel extends DocumentPanel {
     }
 
     @Override
+    public JComponent component() {
+        return this;
+    }
+
+    @Override
     public List<Action> operations() {
-        return List.of(
-                Screen.action("タスク追加", this::addTask),
-                Screen.action("子タスク追加", this::addChildTask),
-                Screen.action("タスク削除", this::deleteTasks),
-                Screen.action("すべて展開", () -> {
-                    commitEdits();
-                    model.expandAll();
-                }),
-                Screen.action("すべて折りたたむ", () -> {
-                    commitEdits();
-                    model.collapseAll();
-                }));
+        return List.of(Screen.action("今日の位置へ移動", this::scrollToToday));
     }
 
-    // ---- 表の設定 ----
-
-    private void configureTable() {
-        table.setRowHeight(ROW_H);
-        table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
-        table.getTableHeader().setReorderingAllowed(false);
-        // フォーカスが外れたら編集中のセルを確定する
-        table.putClientProperty("terminateEditOnFocusLost", Boolean.TRUE);
-
-        int[] widths = {52, 150, 84, 84, 76};
-        for (int i = 0; i < widths.length; i++) {
-            table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
-            table.getColumnModel().getColumn(i).setWidth(widths[i]);
-        }
-        table.getColumnModel().getColumn(COL_NAME).setCellRenderer(new TreeNameRenderer());
-
-        // ▼/▶ のクリックで折りたたみ/展開
-        table.addMouseListener(new MouseAdapter() {
-            @Override
-            public void mousePressed(MouseEvent e) {
-                int row = table.rowAtPoint(e.getPoint());
-                int col = table.columnAtPoint(e.getPoint());
-                if (row < 0 || col < 0 || !model.hasChildren(row)
-                        || table.convertColumnIndexToModel(col) != COL_NAME) {
-                    return;
-                }
-                Rectangle cell = table.getCellRect(row, col, false);
-                int toggleX = cell.x + TREE_PAD + model.depthAt(row) * INDENT;
-                if (e.getX() >= toggleX && e.getX() < toggleX + TOGGLE) {
-                    commitEdits();
-                    model.toggle(row);
-                }
-            }
-        });
+    private void refresh() {
+        Project p = session.project();
+        tree = WbsTree.of(p.tasks);
+        rows = tree.visible(session.collapsed());
+        gridModel.fireTableDataChanged();
+        chart.onDataChanged();
     }
 
-    // ---- 編集操作 ----
-
-    private void addTask() {
-        commitEdits();
-        selectRow(model.rowOf(model.addRoot()));
+    private void scrollToToday() {
+        int x = chart.xOfDate(session.today());
+        Rectangle vr = chart.getVisibleRect();
+        chart.scrollRectToVisible(new Rectangle(Math.max(0, x - vr.width / 2), vr.y, Math.max(vr.width, 1), 1));
     }
 
-    private void addChildTask() {
-        commitEdits();
-        int row = table.getSelectedRow();
-        if (row < 0) {
-            Dialogs.info(this, "親にするタスクの行を選んでから実行してください。");
-            return;
-        }
-        selectRow(model.rowOf(model.addChild(model.taskAt(row))));
+    private void showError(String message) {
+        SwingUtilities.invokeLater(() -> Dialogs.error(this, message));
     }
 
-    private void deleteTasks() {
-        commitEdits();
-        int[] rows = table.getSelectedRows();
-        if (rows.length == 0) {
-            return;
-        }
-        List<Task> targets = new ArrayList<>();
-        for (int r : rows) {
-            targets.add(model.taskAt(r));
-        }
-        int extra = model.countDescendants(targets);
-        if (extra > 0) {
-            int answer = JOptionPane.showConfirmDialog(this,
-                    "選択したタスクの子タスク " + extra + " 件も一緒に削除します。よろしいですか?",
-                    "削除の確認", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
-            if (answer != JOptionPane.YES_OPTION) {
-                return;
-            }
-        }
-        model.removeTasks(targets);
-    }
+    // ---- 左のグリッド(読み取り専用。編集は WBS 画面) ----
 
-    private void selectRow(int row) {
-        if (row >= 0) {
-            table.setRowSelectionInterval(row, row);
-        }
-    }
-
-    @Override
-    protected void commitEdits() {
-        if (table.isEditing()) {
-            table.getCellEditor().stopCellEditing();
-        }
-    }
-
-    // ---- ファイル入出力 ----
-
-    @Override
-    protected void loadFrom(Path path) throws IOException {
-        List<String[]> rows = CsvIO.read(path);
-        if (rows.isEmpty()) {
-            throw new IOException("空のファイルです");
-        }
-        // 1 列目の見出しが ID なら新形式。そうでなければ旧形式(タスク名,開始,終了)として ID を自動採番する
-        boolean hasId = rows.get(0)[0].trim().equalsIgnoreCase("ID");
-
-        List<Task> tasks = new ArrayList<>();
-        Set<String> ids = new HashSet<>();
-        int skipped = 0;
-        int auto = 0;
-        for (int i = 1; i < rows.size(); i++) {
-            String[] r = rows.get(i);
-            try {
-                Task t;
-                if (hasId) {
-                    String id = r[0].trim();
-                    if (!ID_PATTERN.matcher(id).matches() || !ids.add(id)) {
-                        skipped++;
-                        continue;
-                    }
-                    t = newTask(id, r[1], r[2], r[3]);
-                    if (r.length > 4) {
-                        t.deps.addAll(splitIds(r[4]));
-                    }
-                } else {
-                    String id = String.valueOf(++auto);
-                    ids.add(id);
-                    t = newTask(id, r[0], r[1], r[2]);
-                }
-                tasks.add(t);
-            } catch (DateTimeParseException | ArrayIndexOutOfBoundsException e) {
-                skipped++;
-            }
-        }
-        for (Task t : tasks) { // 存在しない ID や自分自身への依存は捨てる
-            t.deps.removeIf(d -> !ids.contains(d) || d.equals(t.id));
-        }
-        if (table.isEditing()) {
-            table.getCellEditor().cancelCellEditing();
-        }
-        model.setTasks(tasks);
-        chart.recomputeRange();
-        if (skipped > 0) {
-            Dialogs.error(this, skipped + " 行は ID や日付を読み取れず、読み飛ばしました。");
-        }
-    }
-
-    private static Task newTask(String id, String name, String start, String end) {
-        LocalDate s = LocalDate.parse(start.trim());
-        LocalDate e = LocalDate.parse(end.trim());
-        return new Task(id, name, s, e.isBefore(s) ? s : e);
-    }
-
-    @Override
-    protected void writeTo(Path path) throws IOException {
-        List<String[]> rows = new ArrayList<>();
-        rows.add(new String[] {"ID", "タスク名", "開始", "終了", "依存"});
-        for (Task t : model.allTasks()) {
-            rows.add(new String[] {t.id, t.name, t.start.toString(), t.end.toString(), String.join(",", t.deps)});
-        }
-        CsvIO.write(path, rows);
-    }
-
-    /** "1.1, 2;3" のような文字列を ID のリストにする(重複は除く)。 */
-    private static List<String> splitIds(String text) {
-        List<String> ids = new ArrayList<>();
-        for (String token : text.split("[,;、\\s]+")) {
-            String t = token.trim();
-            if (!t.isEmpty() && !ids.contains(t)) {
-                ids.add(t);
-            }
-        }
-        return ids;
-    }
-
-    private static List<Task> sampleTasks() {
-        LocalDate d = LocalDate.now().with(DayOfWeek.MONDAY);
-        List<Task> list = new ArrayList<>();
-        list.add(sample(d, "1", "要件定義", 0, 6));
-        list.add(sample(d, "1.1", "ヒアリング", 0, 2));
-        list.add(sample(d, "1.2", "要件まとめ", 3, 6, "1.1"));
-        list.add(sample(d, "2", "設計", 7, 15, "1"));
-        list.add(sample(d, "2.1", "基本設計", 7, 11));
-        list.add(sample(d, "2.2", "詳細設計", 12, 15, "2.1"));
-        list.add(sample(d, "3", "実装", 16, 30, "2"));
-        list.add(sample(d, "3.1", "バックエンド", 16, 26));
-        list.add(sample(d, "3.2", "フロントエンド", 19, 30));
-        list.add(sample(d, "4", "テスト", 31, 38, "3"));
-        list.add(sample(d, "5", "リリース", 39, 40, "4"));
-        return list;
-    }
-
-    private static Task sample(LocalDate base, String id, String name, int from, int to, String... deps) {
-        Task t = new Task(id, name, base.plusDays(from), base.plusDays(to));
-        t.deps.addAll(List.of(deps));
-        return t;
-    }
-
-    // ---- テーブルモデル ----
-
-    /**
-     * タスクの一覧。行 = 「いま見えているタスク」(折りたたまれた子孫は含まない)。
-     * 内部では ID 順(親 → 子の深さ優先)に並べて持つ。
-     */
-    private static final class GanttModel extends AbstractTableModel {
-
-        private static final String[] COLUMNS = {"ID", "タスク名", "開始", "終了", "依存ID"};
-
-        private final List<Task> all = new ArrayList<>();
-        private final Map<String, Task> byId = new HashMap<>();
-        private final Map<Task, Task> parents = new HashMap<>();   // 直近の祖先(ID の接頭辞で決まる)
-        private final Map<Task, Integer> depths = new HashMap<>();
-        private final Map<Task, Integer> rowIndex = new HashMap<>();
-        private final Set<Task> withChildren = new HashSet<>();
-        private final Set<String> collapsed = new HashSet<>();     // 折りたたみ中のタスク ID
-        private final List<Task> visible = new ArrayList<>();
-        private boolean viewOnly;
-        private Consumer<String> onError = msg -> { };
-
-        void setErrorHandler(Consumer<String> handler) {
-            this.onError = handler;
-        }
-
-        boolean isViewOnlyChange() {
-            return viewOnly;
-        }
-
-        List<Task> allTasks() {
-            return Collections.unmodifiableList(all);
-        }
-
-        Task taskAt(int row) {
-            return visible.get(row);
-        }
-
-        Task byId(String id) {
-            return byId.get(id);
-        }
-
-        int rowOf(Task t) {
-            return rowIndex.getOrDefault(t, -1);
-        }
-
-        int depthAt(int row) {
-            return depths.get(visible.get(row));
-        }
-
-        boolean hasChildren(int row) {
-            return withChildren.contains(visible.get(row));
-        }
-
-        boolean isCollapsedAt(int row) {
-            return collapsed.contains(visible.get(row).id);
-        }
-
-        // ---- 構造の更新 ----
-
-        void setTasks(List<Task> tasks) {
-            all.clear();
-            all.addAll(tasks);
-            collapsed.clear();
-            rebuild();
-            fireTableDataChanged();
-        }
-
-        void toggle(int row) {
-            Task t = visible.get(row);
-            if (!withChildren.contains(t)) {
-                return;
-            }
-            if (!collapsed.remove(t.id)) {
-                collapsed.add(t.id);
-            }
-            fireViewChange();
-        }
-
-        void expandAll() {
-            collapsed.clear();
-            fireViewChange();
-        }
-
-        void collapseAll() {
-            for (Task t : withChildren) {
-                collapsed.add(t.id);
-            }
-            fireViewChange();
-        }
-
-        private void fireViewChange() {
-            viewOnly = true;
-            try {
-                rebuild();
-                fireTableDataChanged();
-            } finally {
-                viewOnly = false;
-            }
-        }
-
-        /** チャート上のドラッグで日付が変わったときに呼ぶ。 */
-        void taskChanged(int row) {
-            fireTableRowsUpdated(row, row);
-        }
-
-        Task addRoot() {
-            long max = 0;
-            for (Task t : all) {
-                if (t.id.indexOf('.') < 0) {
-                    max = Math.max(max, numberOrZero(t.id));
-                }
-            }
-            LocalDate today = LocalDate.now();
-            Task t = new Task(uniqueId("", max + 1), "新しいタスク", today, today.plusDays(2));
-            all.add(t);
-            rebuild();
-            fireTableDataChanged();
-            return t;
-        }
-
-        Task addChild(Task parent) {
-            String prefix = parent.id + ".";
-            long max = 0;
-            for (Task u : all) {
-                if (u.id.startsWith(prefix) && u.id.indexOf('.', prefix.length()) < 0) {
-                    max = Math.max(max, numberOrZero(u.id.substring(prefix.length())));
-                }
-            }
-            LocalDate end = parent.start.plusDays(2);
-            if (end.isAfter(parent.end)) {
-                end = parent.end;
-            }
-            Task t = new Task(uniqueId(prefix, max + 1), "新しいタスク", parent.start, end);
-            collapsed.remove(parent.id); // 追加した子が見えるように展開する
-            all.add(t);
-            rebuild();
-            fireTableDataChanged();
-            return t;
-        }
-
-        /** 選択したタスクの子孫のうち、選択に含まれていないものの数。 */
-        int countDescendants(Collection<Task> targets) {
-            return withDescendants(targets).size() - new HashSet<>(targets).size();
-        }
-
-        void removeTasks(Collection<Task> targets) {
-            Set<Task> doomed = withDescendants(targets);
-            Set<String> ids = new HashSet<>();
-            for (Task t : doomed) {
-                ids.add(t.id);
-            }
-            all.removeAll(doomed);
-            for (Task t : all) {
-                t.deps.removeIf(ids::contains); // 消したタスクへの依存も外す
-            }
-            collapsed.removeAll(ids);
-            rebuild();
-            fireTableDataChanged();
-        }
-
-        private Set<Task> withDescendants(Collection<Task> targets) {
-            Set<Task> result = new HashSet<>(targets);
-            for (Task t : targets) {
-                for (Task u : all) {
-                    if (u.id.startsWith(t.id + ".")) {
-                        result.add(u);
-                    }
-                }
-            }
-            return result;
-        }
-
-        private String uniqueId(String prefix, long number) {
-            long n = number;
-            while (byId.containsKey(prefix + n)) {
-                n++;
-            }
-            return prefix + n;
-        }
-
-        private static long numberOrZero(String s) {
-            try {
-                return s.chars().allMatch(Character::isDigit) ? Long.parseLong(s) : 0;
-            } catch (NumberFormatException e) {
-                return 0;
-            }
-        }
-
-        /** all を ID 順に並べ直し、親子・深さ・表示行を計算し直す。 */
-        private void rebuild() {
-            all.sort((a, b) -> compareIds(a.id, b.id));
-            byId.clear();
-            parents.clear();
-            depths.clear();
-            rowIndex.clear();
-            withChildren.clear();
-            visible.clear();
-            for (Task t : all) {
-                byId.put(t.id, t);
-            }
-            for (Task t : all) { // 親は必ず先に並ぶので、深さをその場で決められる
-                Task p = findParent(t);
-                if (p != null) {
-                    parents.put(t, p);
-                    withChildren.add(p);
-                    depths.put(t, depths.get(p) + 1);
-                } else {
-                    depths.put(t, 0);
-                }
-            }
-            for (Task t : all) {
-                boolean hidden = false;
-                for (Task p = parents.get(t); p != null; p = parents.get(p)) {
-                    if (collapsed.contains(p.id)) {
-                        hidden = true;
-                        break;
-                    }
-                }
-                if (!hidden) {
-                    rowIndex.put(t, visible.size());
-                    visible.add(t);
-                }
-            }
-        }
-
-        /** ID の接頭辞をたどり、実在する最も近い祖先を親とする(1.2.3 の親は 1.2、なければ 1)。 */
-        private Task findParent(Task t) {
-            String s = t.id;
-            while (s.indexOf('.') >= 0) {
-                s = s.substring(0, s.lastIndexOf('.'));
-                Task p = byId.get(s);
-                if (p != null) {
-                    return p;
-                }
-            }
-            return null;
-        }
-
-        /** 「.」で区切った各部分を、数字なら数として比べる(1.2 < 1.10)。 */
-        static int compareIds(String a, String b) {
-            String[] x = a.split("\\.");
-            String[] y = b.split("\\.");
-            int n = Math.min(x.length, y.length);
-            for (int i = 0; i < n; i++) {
-                int c = compareSegment(x[i], y[i]);
-                if (c != 0) {
-                    return c;
-                }
-            }
-            return Integer.compare(x.length, y.length); // 接頭辞(親)が先
-        }
-
-        private static int compareSegment(String a, String b) {
-            boolean na = isDigits(a);
-            boolean nb = isDigits(b);
-            if (na && nb) {
-                String sa = a.replaceFirst("^0+(?!$)", "");
-                String sb = b.replaceFirst("^0+(?!$)", "");
-                if (sa.length() != sb.length()) {
-                    return Integer.compare(sa.length(), sb.length());
-                }
-                int c = sa.compareTo(sb);
-                return c != 0 ? c : a.compareTo(b);
-            }
-            if (na != nb) {
-                return na ? -1 : 1; // 数字の部分を先に
-            }
-            return a.compareTo(b);
-        }
-
-        private static boolean isDigits(String s) {
-            return !s.isEmpty() && s.chars().allMatch(Character::isDigit);
-        }
-
-        // ---- TableModel ----
+    private final class GridModel extends AbstractTableModel implements TreeNameRenderer.RowInfo {
+        private static final String[] COLUMNS = {"ID", "タスク名", "担当"};
 
         @Override
         public int getRowCount() {
-            return visible.size();
+            return rows.size();
         }
 
         @Override
@@ -647,205 +175,28 @@ public class GanttPanel extends DocumentPanel {
         }
 
         @Override
-        public boolean isCellEditable(int row, int column) {
-            return true;
-        }
-
-        @Override
         public Object getValueAt(int row, int column) {
-            Task t = visible.get(row);
+            Task t = rows.get(row);
             return switch (column) {
-                case COL_ID -> t.id;
-                case COL_NAME -> t.name;
-                case COL_START -> t.start.toString();
-                case COL_END -> t.end.toString();
-                default -> String.join(",", t.deps);
+                case 0 -> t.id;
+                case 1 -> t.name;
+                default -> t.assignee == null ? "" : t.assignee;
             };
         }
 
         @Override
-        public void setValueAt(Object value, int row, int column) {
-            Task t = visible.get(row);
-            String s = String.valueOf(value).trim();
-            String error = null;
-            switch (column) {
-                case COL_ID -> error = renameId(t, s); // 内部で更新通知まで行う
-                case COL_NAME -> {
-                    t.name = s;
-                    fireTableRowsUpdated(row, row);
-                }
-                case COL_START, COL_END -> {
-                    error = setDate(t, column, s);
-                    if (error == null) {
-                        fireTableRowsUpdated(row, row);
-                    }
-                }
-                case COL_DEPS -> {
-                    error = setDeps(t, s);
-                    if (error == null) {
-                        fireTableRowsUpdated(row, row);
-                    }
-                }
-                default -> { }
-            }
-            if (error != null) {
-                onError.accept(error);
-            }
-        }
-
-        private String setDate(Task t, int column, String text) {
-            LocalDate d;
-            try {
-                d = LocalDate.parse(text);
-            } catch (DateTimeParseException e) {
-                return "日付は yyyy-MM-dd の形式で入力してください(例: 2026-11-07)";
-            }
-            if (column == COL_START) {
-                t.start = d;
-                if (t.end.isBefore(d)) {
-                    t.end = d; // 開始 <= 終了 を保つ
-                }
-            } else {
-                t.end = d;
-                if (d.isBefore(t.start)) {
-                    t.start = d;
-                }
-            }
-            return null;
-        }
-
-        /** 依存先の ID を検証して設定する。問題があればメッセージを返す。 */
-        private String setDeps(Task t, String text) {
-            List<String> ids = splitIds(text);
-            for (String id : ids) {
-                if (id.equals(t.id)) {
-                    return "自分自身には依存できません";
-                }
-                if (!byId.containsKey(id)) {
-                    return "依存先の ID「" + id + "」が見つかりません";
-                }
-            }
-            for (String id : ids) { // 依存先が(間接的にでも)このタスクに依存していたら循環になる
-                if (reaches(byId.get(id), t, new HashSet<>())) {
-                    return "依存関係が循環します(「" + id + "」は「" + t.id + "」に依存しています)";
-                }
-            }
-            t.deps.clear();
-            t.deps.addAll(ids);
-            return null;
-        }
-
-        private boolean reaches(Task from, Task target, Set<Task> seen) {
-            if (from == target) {
-                return true;
-            }
-            if (!seen.add(from)) {
-                return false;
-            }
-            for (String d : from.deps) {
-                Task next = byId.get(d);
-                if (next != null && reaches(next, target, seen)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        /**
-         * ID を変更する。子孫の ID(接頭辞)、他タスクの依存先、折りたたみ状態も一緒に付け替える。
-         * 問題があればメッセージを返す(何も変更しない)。
-         */
-        private String renameId(Task t, String newId) {
-            String old = t.id;
-            if (newId.equals(old)) {
-                return null;
-            }
-            if (!ID_PATTERN.matcher(newId).matches()) {
-                return "ID は英数字を「.」で区切った形式で入力してください(例: 1、1.1、2.3.1)";
-            }
-            Map<Task, String> renamed = new HashMap<>();  // 変更するタスク → 新 ID
-            Map<String, String> idMap = new HashMap<>();  // 旧 ID → 新 ID
-            for (Task u : all) {
-                String nid = null;
-                if (u == t) {
-                    nid = newId;
-                } else if (u.id.startsWith(old + ".")) {
-                    nid = newId + u.id.substring(old.length());
-                }
-                if (nid != null) {
-                    renamed.put(u, nid);
-                    idMap.put(u.id, nid);
-                }
-            }
-            Set<String> others = new HashSet<>();
-            for (Task u : all) {
-                if (!renamed.containsKey(u)) {
-                    others.add(u.id);
-                }
-            }
-            for (String nid : renamed.values()) {
-                if (others.contains(nid)) {
-                    return "ID「" + nid + "」は既に使われています";
-                }
-            }
-            for (Task u : all) {
-                u.deps.replaceAll(d -> idMap.getOrDefault(d, d));
-            }
-            Set<String> newCollapsed = new HashSet<>();
-            for (String c : collapsed) {
-                newCollapsed.add(idMap.getOrDefault(c, c));
-            }
-            collapsed.clear();
-            collapsed.addAll(newCollapsed);
-            for (Map.Entry<Task, String> e : renamed.entrySet()) {
-                e.getKey().id = e.getValue();
-            }
-            rebuild();
-            fireTableDataChanged();
-            return null;
-        }
-    }
-
-    // ---- 名前列: 階層のインデントと ▼/▶ ----
-
-    private final class TreeNameRenderer extends DefaultTableCellRenderer {
-
-        private int depth;
-        private boolean parent;
-        private boolean collapsed;
-
-        @Override
-        public Component getTableCellRendererComponent(JTable t, Object value, boolean selected,
-                boolean focus, int row, int column) {
-            super.getTableCellRendererComponent(t, value, selected, focus, row, column);
-            depth = model.depthAt(row);
-            parent = model.hasChildren(row);
-            collapsed = model.isCollapsedAt(row);
-            setBorder(new EmptyBorder(0, TREE_PAD + depth * INDENT + TOGGLE, 0, 2));
-            setFont(parent ? t.getFont().deriveFont(Font.BOLD) : t.getFont()); // 親は太字
-            return this;
+        public int depthAt(int row) {
+            return tree.depth(rows.get(row));
         }
 
         @Override
-        protected void paintComponent(Graphics g) {
-            super.paintComponent(g);
-            if (!parent) {
-                return;
-            }
-            Graphics2D g2 = (Graphics2D) g.create();
-            try {
-                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                g2.setColor(getForeground());
-                int x = TREE_PAD + depth * INDENT;
-                int cy = getHeight() / 2;
-                if (collapsed) { // ▶
-                    g2.fillPolygon(new int[] {x + 3, x + 3, x + 9}, new int[] {cy - 5, cy + 5, cy}, 3);
-                } else {         // ▼
-                    g2.fillPolygon(new int[] {x + 1, x + 11, x + 6}, new int[] {cy - 3, cy - 3, cy + 4}, 3);
-                }
-            } finally {
-                g2.dispose();
-            }
+        public boolean hasChildren(int row) {
+            return !tree.isLeaf(rows.get(row));
+        }
+
+        @Override
+        public boolean isCollapsed(int row) {
+            return session.collapsed().contains(rows.get(row).id);
         }
     }
 
@@ -909,7 +260,8 @@ public class GanttPanel extends DocumentPanel {
                 LocalDate date = origin.plusDays(i);
                 int x = i * DAY_W;
                 DayOfWeek dow = date.getDayOfWeek();
-                Color c = dow == DayOfWeek.SUNDAY ? new Color(0xd62728)
+                boolean holiday = session.project().holidays.containsKey(date);
+                Color c = dow == DayOfWeek.SUNDAY || holiday ? new Color(0xd62728)
                         : dow == DayOfWeek.SATURDAY ? new Color(0x1f77b4)
                         : (fg != null ? fg : Color.BLACK);
                 g.setColor(c);
@@ -926,14 +278,44 @@ public class GanttPanel extends DocumentPanel {
         }
     }
 
-    // ---- ガントチャート本体(タイムライン) ----
+    // ---- 凡例 ----
 
-    private final class GanttChart extends JComponent {
+    private static final class Legend extends JComponent {
+        Legend() {
+            setPreferredSize(new Dimension(10, 24));
+        }
 
-        private final Color barColor = new Color(0x4a90d9);
-        private final Color parentBarColor = new Color(0x34495e);
-        private final Color arrowColor = new Color(0x555555);
+        @Override
+        protected void paintComponent(Graphics g0) {
+            Graphics2D g = (Graphics2D) g0.create();
+            try {
+                g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                FontMetrics fm = g.getFontMetrics();
+                int x = 8;
+                int y = (getHeight() + fm.getAscent()) / 2 - 2;
+                Color[] colors = {PLAN_COLOR, PROGRESS_COLOR, SUMMARY_COLOR, ACTUAL_OK, ACTUAL_LATE};
+                String[] labels = {"予定", "進捗", "親(集計)", "実績", "実績(予定超過)"};
+                for (int i = 0; i < colors.length; i++) {
+                    g.setColor(colors[i]);
+                    g.fillRect(x, getHeight() / 2 - 5, 12, 10);
+                    g.setColor(getForeground());
+                    g.drawString(labels[i], x + 16, y);
+                    x += 16 + fm.stringWidth(labels[i]) + 16;
+                }
+                g.setColor(getForeground());
+                g.drawString("→ 依存(バーにマウスを乗せて出る○から別のバーへドラッグで作成)", x, y);
+            } finally {
+                g.dispose();
+            }
+        }
+    }
+
+    // ---- チャート本体(タイムライン) ----
+
+    private final class Chart extends JComponent {
+
         private final Color weekendColor = new Color(128, 128, 128, 28);
+        private final Color holidayColor = new Color(214, 39, 40, 24);
         private final Color gridColor = new Color(128, 128, 128, 60);
         private final Color gridStrongColor = new Color(128, 128, 128, 120);
 
@@ -942,116 +324,155 @@ public class GanttPanel extends DocumentPanel {
 
         // ドラッグ状態
         private boolean dragging;
-        private Task dragTask;
-        private int dragRow = -1;
+        private String dragId;
         private DragMode dragMode;
         private int pressX;
         private LocalDate pressStart;
         private LocalDate pressEnd;
+        private Project dragBase; // ドラッグ開始時のプロジェクト(毎回ここから計算し直す)
+        private int linkX;
+        private int linkY;
+        private int hoverRow = -1;
 
-        GanttChart() {
+        Chart() {
             setOpaque(true);
             setBackground(UIManager.getColor("Table.background"));
-            // モデルが変わったらチャートを更新(ドラッグ中は表示範囲を固定して、バーが勝手に動かないようにする)
-            model.addTableModelListener(e -> {
-                if (!dragging) {
-                    recomputeRange();
-                } else {
-                    repaint();
-                }
-            });
-
             MouseAdapter mouse = new MouseAdapter() {
                 @Override
                 public void mousePressed(MouseEvent e) {
                     int row = e.getY() / ROW_H;
-                    if (row < model.getRowCount()) {
+                    if (row < rows.size()) {
                         table.setRowSelectionInterval(row, row);
                     }
                     Hit hit = hit(e.getX(), e.getY());
-                    if (hit != null) {
-                        dragging = true;
-                        dragTask = model.taskAt(hit.row());
-                        dragRow = hit.row();
-                        dragMode = hit.mode();
-                        pressX = e.getX();
-                        pressStart = dragTask.start;
-                        pressEnd = dragTask.end;
+                    if (hit == null || hit.mode() == DragMode.NONE) {
+                        return;
+                    }
+                    Task t = rows.get(hit.row());
+                    dragging = true;
+                    dragId = t.id;
+                    dragMode = hit.mode();
+                    pressX = e.getX();
+                    pressStart = t.planStart;
+                    pressEnd = t.planEnd;
+                    linkX = e.getX();
+                    linkY = e.getY();
+                    if (dragMode != DragMode.LINK) {
+                        dragBase = session.project().copy();
                     }
                 }
 
                 @Override
                 public void mouseDragged(MouseEvent e) {
-                    if (dragTask == null) {
+                    if (!dragging) {
+                        return;
+                    }
+                    if (dragMode == DragMode.LINK) {
+                        linkX = e.getX();
+                        linkY = e.getY();
+                        repaint();
                         return;
                     }
                     int delta = Math.round((e.getX() - pressX) / (float) DAY_W);
-                    switch (dragMode) {
-                        case MOVE -> {
-                            dragTask.start = pressStart.plusDays(delta);
-                            dragTask.end = pressEnd.plusDays(delta);
-                        }
-                        case RESIZE_START -> { // 左端: 開始日を変える(終了日より後にはならない)
-                            LocalDate s = pressStart.plusDays(delta);
-                            dragTask.start = s.isAfter(pressEnd) ? pressEnd : s;
-                        }
-                        case RESIZE_END -> {   // 右端: 終了日を変える(開始日より前にはならない)
-                            LocalDate en = pressEnd.plusDays(delta);
-                            dragTask.end = en.isBefore(pressStart) ? pressStart : en;
-                        }
+                    Project work = dragBase.copy(); // 毎回、ドラッグ開始時の状態から計算し直す
+                    WbsEditor editor = new WbsEditor(work, session::today);
+                    String error = switch (dragMode) {
+                        case MOVE -> editor.moveTask(dragId, pressStart.plusDays(delta));
+                        case RESIZE_START -> editor.resizeStart(dragId, pressStart.plusDays(delta));
+                        case RESIZE_END -> editor.resizeEnd(dragId, pressEnd.plusDays(delta));
+                        default -> null;
+                    };
+                    if (error == null) {
+                        session.replaceProject(work);
                     }
-                    model.taskChanged(dragRow);
                 }
 
                 @Override
                 public void mouseReleased(MouseEvent e) {
-                    if (dragTask != null) {
-                        dragTask = null;
-                        dragRow = -1;
-                        dragging = false;
-                        recomputeRange(); // 離したときに表示範囲を再計算
+                    if (!dragging) {
+                        return;
                     }
+                    String fromId = dragId;
+                    DragMode mode = dragMode;
+                    dragging = false;
+                    dragId = null;
+                    dragBase = null;
+                    if (mode == DragMode.LINK) {
+                        int row = e.getY() / ROW_H;
+                        if (e.getY() >= 0 && row < rows.size() && !rows.get(row).id.equals(fromId)) {
+                            String toId = rows.get(row).id;
+                            String error = session.edit(ed -> ed.addDependency(fromId, toId));
+                            if (error != null) {
+                                showError(error);
+                            }
+                        }
+                    }
+                    recomputeRange(); // 離したときに表示範囲を再計算
+                    repaint();
                 }
 
                 @Override
                 public void mouseMoved(MouseEvent e) {
                     Hit hit = hit(e.getX(), e.getY());
+                    int newHover = hit == null ? -1 : hit.row();
+                    if (newHover != hoverRow) {
+                        hoverRow = newHover;
+                        repaint();
+                    }
                     int cursor = Cursor.DEFAULT_CURSOR;
                     if (hit != null) {
                         cursor = switch (hit.mode()) {
                             case RESIZE_START -> Cursor.W_RESIZE_CURSOR;
                             case RESIZE_END -> Cursor.E_RESIZE_CURSOR;
                             case MOVE -> Cursor.MOVE_CURSOR;
+                            case LINK -> Cursor.CROSSHAIR_CURSOR;
+                            case NONE -> Cursor.DEFAULT_CURSOR;
                         };
                     }
                     setCursor(Cursor.getPredefinedCursor(cursor));
+                }
+
+                @Override
+                public void mouseExited(MouseEvent e) {
+                    if (!dragging && hoverRow != -1) {
+                        hoverRow = -1;
+                        repaint();
+                    }
                 }
             };
             addMouseListener(mouse);
             addMouseMotionListener(mouse);
         }
 
-        /** 全タスクが収まるように表示範囲とサイズを計算し直す(折りたたみの影響は受けない)。 */
-        void recomputeRange() {
-            List<Task> tasks = model.allTasks();
-            if (tasks.isEmpty()) {
-                origin = LocalDate.now().minusDays(3);
-                totalDays = 30;
+        /** プロジェクトが変わったとき。ドラッグ中は表示範囲を固定して、バーが勝手に動かないようにする。 */
+        void onDataChanged() {
+            if (dragging) {
+                setPreferredSize(new Dimension(totalDays * DAY_W, Math.max(rows.size(), 1) * ROW_H));
+                repaint();
+                dateHeader.repaint();
             } else {
-                LocalDate min = tasks.get(0).start;
-                LocalDate max = tasks.get(0).end;
-                for (Task t : tasks) {
-                    if (t.start.isBefore(min)) {
-                        min = t.start;
-                    }
-                    if (t.end.isAfter(max)) {
-                        max = t.end;
+                recomputeRange();
+            }
+        }
+
+        /** 全タスクの予定・実績が収まるように、表示範囲とサイズを計算し直す(折りたたみの影響は受けない)。 */
+        void recomputeRange() {
+            LocalDate min = null;
+            LocalDate max = null;
+            for (Task t : session.project().tasks) {
+                for (LocalDate d : new LocalDate[] {t.planStart, t.planEnd, t.actualStart, t.actualEnd}) {
+                    if (d != null) {
+                        min = min == null || d.isBefore(min) ? d : min;
+                        max = max == null || d.isAfter(max) ? d : max;
                     }
                 }
-                origin = min.minusDays(3);
-                totalDays = (int) ChronoUnit.DAYS.between(origin, max) + 1 + 14;
             }
-            setPreferredSize(new Dimension(totalDays * DAY_W, Math.max(model.getRowCount(), 1) * ROW_H));
+            LocalDate today = session.today();
+            min = min == null || today.isBefore(min) ? today : min;
+            max = max == null || today.isAfter(max) ? today : max;
+            origin = min.minusDays(3);
+            totalDays = (int) ChronoUnit.DAYS.between(origin, max) + 1 + 14;
+            setPreferredSize(new Dimension(totalDays * DAY_W, Math.max(rows.size(), 1) * ROW_H));
             dateHeader.setPreferredSize(new Dimension(totalDays * DAY_W, HEADER_H));
             revalidate();
             dateHeader.revalidate();
@@ -1064,25 +485,35 @@ public class GanttPanel extends DocumentPanel {
             scrollRectToVisible(new Rectangle(vr.x, row * ROW_H, Math.max(vr.width, 1), ROW_H));
         }
 
-        private int xOfDate(LocalDate d) {
+        int xOfDate(LocalDate d) {
             return (int) ChronoUnit.DAYS.between(origin, d) * DAY_W;
         }
 
         private int barWidth(Task t) {
-            return ((int) ChronoUnit.DAYS.between(t.start, t.end) + 1) * DAY_W;
+            return ((int) ChronoUnit.DAYS.between(t.planStart, t.planEnd) + 1) * DAY_W;
         }
 
-        /** (x, y) にあるバーとつかんだ位置(本体/左端/右端)。なければ null。 */
+        /** (x, y) にあるバーの、つかんだ位置(本体/左端/右端/つまみ)。バーがなければ null。 */
         private Hit hit(int x, int y) {
             int row = y / ROW_H;
-            if (y < 0 || row >= model.getRowCount()) {
+            if (y < 0 || row >= rows.size()) {
                 return null;
             }
-            Task t = model.taskAt(row);
-            int bx = xOfDate(t.start);
+            Task t = rows.get(row);
+            if (t.planStart == null || t.planEnd == null) {
+                return null;
+            }
+            int bx = xOfDate(t.planStart);
             int bw = barWidth(t);
+            int handleX = bx + bw + HANDLE_GAP;
+            if (Math.abs(x - handleX) <= HANDLE_R + 2) {
+                return new Hit(row, DragMode.LINK);
+            }
             if (x < bx || x >= bx + bw) {
                 return null;
+            }
+            if (!tree.isLeaf(t)) {
+                return new Hit(row, DragMode.NONE); // 親のバーは子から自動計算されるので、動かせない
             }
             int edge = Math.min(EDGE, bw / 3);
             DragMode mode = x < bx + edge ? DragMode.RESIZE_START
@@ -1108,12 +539,16 @@ public class GanttPanel extends DocumentPanel {
             g.setColor(getBackground());
             g.fillRect(0, 0, w, h);
 
-            // 日ごとの縦線と、週末の背景
+            // 日ごとの縦線と、週末・祝日の背景
+            Set<LocalDate> holidays = session.project().holidays.keySet();
             for (int d = 0; d < totalDays; d++) {
                 LocalDate date = origin.plusDays(d);
                 int x = d * DAY_W;
                 DayOfWeek dow = date.getDayOfWeek();
-                if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) {
+                if (holidays.contains(date)) {
+                    g.setColor(holidayColor);
+                    g.fillRect(x, 0, DAY_W, h);
+                } else if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) {
                     g.setColor(weekendColor);
                     g.fillRect(x, 0, DAY_W, h);
                 }
@@ -1121,18 +556,9 @@ public class GanttPanel extends DocumentPanel {
                 g.drawLine(x, 0, x, h);
             }
 
-            // 今日の線
-            LocalDate today = LocalDate.now();
-            if (!today.isBefore(origin) && today.isBefore(origin.plusDays(totalDays))) {
-                int tx = xOfDate(today) + DAY_W / 2;
-                g.setColor(new Color(0xd62728));
-                g.drawLine(tx, 0, tx, h);
-            }
-
             // 選択行の強調と行の区切り線(左のグリッドの行と高さがそろっている)
             Color sel = table.getSelectionBackground();
-            int rows = model.getRowCount();
-            for (int i = 0; i < rows; i++) {
+            for (int i = 0; i < rows.size(); i++) {
                 int y = i * ROW_H;
                 if (table.isRowSelected(i)) {
                     g.setColor(new Color(sel.getRed(), sel.getGreen(), sel.getBlue(), 50));
@@ -1142,53 +568,128 @@ public class GanttPanel extends DocumentPanel {
                 g.drawLine(0, y + ROW_H - 1, w, y + ROW_H - 1);
             }
 
-            // バー
-            for (int i = 0; i < rows; i++) {
-                paintBar(g, i);
+            // 依存の矢印の追加先の強調(つまみをドラッグしている間)
+            if (dragging && dragMode == DragMode.LINK) {
+                int target = linkY / ROW_H;
+                if (linkY >= 0 && target < rows.size() && !rows.get(target).id.equals(dragId)) {
+                    g.setColor(new Color(0x2f6fb0).brighter());
+                    g.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.18f));
+                    g.fillRect(0, target * ROW_H, w, ROW_H);
+                    g.setComposite(AlphaComposite.SrcOver);
+                }
+            }
+
+            // 今日の線
+            LocalDate today = session.today();
+            if (!today.isBefore(origin) && today.isBefore(origin.plusDays(totalDays))) {
+                int tx = xOfDate(today) + DAY_W / 2;
+                g.setColor(new Color(0xd62728));
+                g.drawLine(tx, 0, tx, h);
+            }
+
+            for (int i = 0; i < rows.size(); i++) {
+                paintRow(g, i, today);
             }
 
             // 依存の矢印(バーの上に重ねる)
             g.setStroke(new BasicStroke(1.3f));
-            g.setColor(arrowColor);
-            for (int i = 0; i < rows; i++) {
-                Task succ = model.taskAt(i);
+            g.setColor(ARROW_COLOR);
+            for (int i = 0; i < rows.size(); i++) {
+                Task succ = rows.get(i);
                 for (String id : succ.deps) {
-                    Task pred = model.byId(id);
-                    int j = pred == null ? -1 : model.rowOf(pred);
-                    if (j >= 0) { // 折りたたまれて見えていない先行タスクへの矢印は描かない
+                    Task pred = tree.byId(id);
+                    int j = pred == null ? -1 : rows.indexOf(pred);
+                    if (j >= 0 && hasPlan(pred) && hasPlan(succ)) { // 折りたたみで見えていない先行タスクの矢印は描かない
                         paintArrow(g, pred, j, succ, i);
                     }
                 }
             }
+
+            // つまみと、ドラッグ中の線
+            if (hoverRow >= 0 && hoverRow < rows.size() && hasPlan(rows.get(hoverRow))) {
+                Task t = rows.get(hoverRow);
+                int cx = xOfDate(t.planStart) + barWidth(t) + HANDLE_GAP;
+                int cy = hoverRow * ROW_H + PLAN_Y + PLAN_H / 2;
+                g.setColor(getBackground());
+                g.fillOval(cx - HANDLE_R, cy - HANDLE_R, HANDLE_R * 2, HANDLE_R * 2);
+                g.setColor(PROGRESS_COLOR);
+                g.setStroke(new BasicStroke(1.6f));
+                g.drawOval(cx - HANDLE_R, cy - HANDLE_R, HANDLE_R * 2, HANDLE_R * 2);
+            }
+            if (dragging && dragMode == DragMode.LINK) {
+                int row = rows.indexOf(tree.byId(dragId));
+                if (row >= 0) {
+                    Task t = rows.get(row);
+                    int sx = xOfDate(t.planStart) + barWidth(t) + HANDLE_GAP;
+                    int sy = row * ROW_H + PLAN_Y + PLAN_H / 2;
+                    g.setColor(PROGRESS_COLOR);
+                    g.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND,
+                            1f, new float[] {5f, 4f}, 0f));
+                    g.drawLine(sx, sy, linkX, linkY);
+                    g.setStroke(new BasicStroke(1f));
+                    g.fillOval(linkX - 3, linkY - 3, 6, 6);
+                }
+            }
         }
 
-        private void paintBar(Graphics2D g, int row) {
-            Task t = model.taskAt(row);
+        private boolean hasPlan(Task t) {
+            return t.planStart != null && t.planEnd != null;
+        }
+
+        private void paintRow(Graphics2D g, int row, LocalDate today) {
+            Task t = rows.get(row);
             int y = row * ROW_H;
-            int bx = xOfDate(t.start);
-            int bw = barWidth(t);
-            boolean parent = model.hasChildren(row);
-            boolean active = t == dragTask;
-            if (parent) { // 親は「まとめバー」(細いバー + 両端の三角)
-                g.setColor(active ? parentBarColor.brighter() : parentBarColor);
-                int top = y + 8;
-                g.fillRect(bx + 1, top, bw - 2, 10);
-                g.fillPolygon(new int[] {bx + 1, bx + 9, bx + 1},
-                        new int[] {top + 10, top + 10, top + 17}, 3);
-                g.fillPolygon(new int[] {bx + bw - 1, bx + bw - 9, bx + bw - 1},
-                        new int[] {top + 10, top + 10, top + 17}, 3);
-            } else {
-                g.setColor(active ? barColor.darker() : barColor);
-                g.fillRoundRect(bx + 1, y + 5, bw - 2, ROW_H - 10, 8, 8);
+            boolean parent = !tree.isLeaf(t);
+
+            if (hasPlan(t)) { // 予定(上段)
+                int bx = xOfDate(t.planStart);
+                int bw = barWidth(t);
+                boolean active = t.id.equals(dragId);
+                if (parent) { // 親は「まとめバー」(細いバー + 両端の三角)
+                    g.setColor(SUMMARY_COLOR);
+                    g.fillRect(bx + 1, y + PLAN_Y, bw - 2, 7);
+                    g.fillPolygon(new int[] {bx + 1, bx + 8, bx + 1}, new int[] {y + PLAN_Y + 7, y + PLAN_Y + 7, y + PLAN_Y + 13}, 3);
+                    g.fillPolygon(new int[] {bx + bw - 1, bx + bw - 8, bx + bw - 1},
+                            new int[] {y + PLAN_Y + 7, y + PLAN_Y + 7, y + PLAN_Y + 13}, 3);
+                } else {
+                    g.setColor(active ? PLAN_COLOR.darker() : PLAN_COLOR);
+                    g.fillRoundRect(bx + 1, y + PLAN_Y, bw - 2, PLAN_H, 6, 6);
+                    int progress = t.isComplete() ? 100 : t.progress;
+                    if (progress > 0) { // 進捗(予定バーの中を左から塗る)
+                        int pw = (int) Math.round((bw - 2) * progress / 100.0);
+                        g.setColor(PROGRESS_COLOR);
+                        g.fillRoundRect(bx + 1, y + PLAN_Y, pw, PLAN_H, 6, 6);
+                    }
+                }
+            }
+
+            if (t.actualStart != null) { // 実績(下段)。未完了なら今日まで伸ばす
+                LocalDate aEnd = t.actualEnd != null ? t.actualEnd : today;
+                if (aEnd.isBefore(t.actualStart)) {
+                    aEnd = t.actualStart;
+                }
+                int ax = xOfDate(t.actualStart);
+                int axEnd = xOfDate(aEnd) + DAY_W;
+                int cut = hasPlan(t) ? xOfDate(t.planEnd) + DAY_W : Integer.MAX_VALUE; // 予定終了日の右端
+                int okEnd = Math.min(axEnd, cut);
+                if (okEnd > ax) { // 予定の範囲内は緑
+                    g.setColor(ACTUAL_OK);
+                    g.fillRect(ax + 1, y + ACTUAL_Y, okEnd - ax - 2, ACTUAL_H);
+                }
+                if (axEnd > cut) { // 予定終了を超えた分は赤
+                    int lateStart = Math.max(cut, ax);
+                    g.setColor(ACTUAL_LATE);
+                    g.fillRect(lateStart + 1, y + ACTUAL_Y, axEnd - lateStart - 2, ACTUAL_H);
+                }
             }
         }
 
         /** 先行タスクの終了(右端)から、後続タスクの開始(左端)へ、直角に折れる矢印を描く。 */
         private void paintArrow(Graphics2D g, Task pred, int predRow, Task succ, int succRow) {
-            int x1 = xOfDate(pred.end) + DAY_W;
-            int y1 = predRow * ROW_H + ROW_H / 2;
-            int x2 = xOfDate(succ.start);
-            int y2 = succRow * ROW_H + ROW_H / 2;
+            int x1 = xOfDate(pred.planEnd) + DAY_W;
+            int y1 = predRow * ROW_H + PLAN_Y + PLAN_H / 2;
+            int x2 = xOfDate(succ.planStart);
+            int y2 = succRow * ROW_H + PLAN_Y + PLAN_H / 2;
 
             Path2D.Double p = new Path2D.Double();
             p.moveTo(x1, y1);
@@ -1197,7 +698,7 @@ public class GanttPanel extends DocumentPanel {
                 p.lineTo(mx, y1);
                 p.lineTo(mx, y2);
             } else {             // 隙間がないとき: 行の間を回り込む
-                int ymid = y2 > y1 ? predRow * ROW_H + ROW_H - 2 : predRow * ROW_H + 2;
+                int ymid = y2 > y1 ? predRow * ROW_H + ROW_H - 3 : predRow * ROW_H + 2;
                 p.lineTo(x1 + 6, y1);
                 p.lineTo(x1 + 6, ymid);
                 p.lineTo(x2 - 6, ymid);

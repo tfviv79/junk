@@ -13,9 +13,9 @@ public final class Main {
         try {
             UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
         } catch (Exception e) {
-            e.printStackTrace();
-            return;
+            // ignore
         }
+
         // Swing の UI は必ず EDT (Event Dispatch Thread) 上で作る
         SwingUtilities.invokeLater(() -> new MainFrame().setVisible(true));
     }

@@ -1,13 +1,17 @@
 package app.ui;
 
 import java.awt.Component;
+import java.awt.GridLayout;
 import java.io.File;
 import java.nio.file.Path;
 import javax.swing.JFileChooser;
+import javax.swing.JLabel;
 import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JTextField;
 import javax.swing.filechooser.FileNameExtensionFilter;
 
-/** ファイル選択とエラー表示の共通処理。 */
+/** ファイル選択・入力・メッセージ表示の共通処理。 */
 final class Dialogs {
 
     private static File lastDir; // 前回選んだフォルダを覚えておく
@@ -38,6 +42,32 @@ final class Dialogs {
             }
         }
         return file.toPath();
+    }
+
+    /** 複数の入力欄を持つダイアログ。OK なら入力値の配列、キャンセルなら null。 */
+    static String[] promptFields(Component parent, String title, String[] labels, String[] defaults) {
+        JPanel panel = new JPanel(new GridLayout(labels.length, 2, 8, 6));
+        JTextField[] fields = new JTextField[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            panel.add(new JLabel(labels[i]));
+            fields[i] = new JTextField(defaults[i], 16);
+            panel.add(fields[i]);
+        }
+        int answer = JOptionPane.showConfirmDialog(parent, panel, title,
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (answer != JOptionPane.OK_OPTION) {
+            return null;
+        }
+        String[] values = new String[labels.length];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = fields[i].getText();
+        }
+        return values;
+    }
+
+    static boolean confirm(Component parent, String message, String title) {
+        return JOptionPane.showConfirmDialog(parent, message, title,
+                JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION;
     }
 
     static void info(Component parent, String message) {
