@@ -84,6 +84,31 @@ final class EditorTests {
             near(3.33, p.task("1.1").effort, "1 つ目");
             near(3.34, p.task("1.3").effort, "最後");
         });
+        run("実工数: 葉だけ入力でき、親は合計。日程には影響しない", () -> {
+            Project p = project("A");
+            leaf(p, "1", 16, "A", d(2));
+            WbsEditor e = editor(p);
+            eq(null, e.setActualEffort("1", "20"), "入力");
+            near(20, p.task("1").actualEffort, "反映");
+            eq(d(3), p.task("1").planEnd, "予定終了は変わらない");
+            check(e.setActualEffort("1", "abc") != null && e.setActualEffort("1", "-1") != null, "文字と負の値は拒否");
+            eq(null, e.setActualEffort("1", ""), "空にすると未入力");
+            eq(null, p.task("1").actualEffort, "未入力");
+            e.setActualEffort("1", "20");
+            Task child = e.addChild("1");
+            near(20, child.actualEffort, "子へ移る");
+            near(20, p.task("1").actualEffort, "親は子の合計");
+            check(e.setActualEffort("1", "5") != null, "親は編集不可");
+        });
+        run("分割すると実工数は工数の比率で配られ、合計が保たれる", () -> {
+            Project p = project("A");
+            Task t = leaf(p, "1", 30, "A", d(2));
+            t.actualEffort = 10.0;
+            eq(null, editor(p).splitTask("1", 3), "3 分割");
+            double sum = p.task("1.1").actualEffort + p.task("1.2").actualEffort + p.task("1.3").actualEffort;
+            near(10, sum, "合計");
+            near(3.33, p.task("1.1").actualEffort, "1 つ目");
+        });
         run("進捗と実績が連動する", () -> {
             Project p = project("A");
             leaf(p, "1", 8, "A", d(2));

@@ -138,6 +138,31 @@ public final class WbsEditor {
         return null;
     }
 
+    /** 実工数(時間)。親は子の合計になるので編集できない。日程には影響しない。 */
+    public String setActualEffort(String id, String text) {
+        Task t = project.task(id);
+        if (t == null) {
+            return NOT_FOUND;
+        }
+        if (isParent(t)) {
+            return PARENT_MSG;
+        }
+        Double v = null;
+        if (!text.isBlank()) {
+            try {
+                v = Double.parseDouble(text.trim());
+            } catch (NumberFormatException e) {
+                return "実工数は数値(時間)で入力してください";
+            }
+            if (v < 0 || v.isNaN() || v.isInfinite()) {
+                return "実工数は 0 以上の数値で入力してください";
+            }
+        }
+        Double actual = v;
+        Rescheduler.edit(project, () -> t.actualEffort = actual);
+        return null;
+    }
+
     public String setAssignee(String id, String name) {
         Task t = project.task(id);
         if (t == null) {
@@ -371,6 +396,7 @@ public final class WbsEditor {
                 child.name = parent.name;
                 child.assignee = parent.assignee;
                 child.effort = parent.effort;
+                child.actualEffort = parent.actualEffort;
                 child.planStart = parent.planStart;
                 child.planEnd = parent.planEnd;
                 child.progress = parent.progress;
@@ -403,6 +429,7 @@ public final class WbsEditor {
             double total = t.effort == null ? 0 : t.effort;
             int effProgress = t.isComplete() ? 100 : t.progress;
             double doneLeft = total * effProgress / 100.0;
+            double actualGiven = 0;
             double share = Math.round(total / parts * 100) / 100.0;
             List<Task> kids = new ArrayList<>();
             for (int k = 1; k <= parts; k++) {
@@ -418,6 +445,12 @@ public final class WbsEditor {
                 } else {
                     c.progress = effProgress;
                 }
+                if (t.actualEffort != null) { // 実工数は、工数の比率で配る(端数は最後の子)
+                    double ratio = total > ResourceAllocator.EPS && c.effort != null ? c.effort / total : 1.0 / parts;
+                    c.actualEffort = k < parts ? Math.round(t.actualEffort * ratio * 100) / 100.0
+                            : Math.round((t.actualEffort - actualGiven) * 100) / 100.0;
+                    actualGiven += c.actualEffort;
+                }
                 if (c.progress > 0) {
                     c.actualStart = t.actualStart;
                 }
@@ -431,6 +464,7 @@ public final class WbsEditor {
             }
             t.assignee = null;
             t.effort = null;
+            t.actualEffort = null;
             t.planStart = null;
             t.planEnd = null;
             t.progress = 0;

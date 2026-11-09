@@ -12,6 +12,7 @@ public final class Task {
     public String id;
     public String name;
     public Double effort;           // 工数(時間)。未設定は null
+    public Double actualEffort;     // 実工数(時間)。未入力は null。親は子の合計
     public String assignee;         // 担当者名。未設定は null
     public LocalDate planStart;     // 予定開始日
     public LocalDate planEnd;       // 予定終了日(その日を含む)
@@ -33,6 +34,7 @@ public final class Task {
     public Task copy() {
         Task t = new Task(id, name);
         t.effort = effort;
+        t.actualEffort = actualEffort;
         t.assignee = assignee;
         t.planStart = planStart;
         t.planEnd = planEnd;

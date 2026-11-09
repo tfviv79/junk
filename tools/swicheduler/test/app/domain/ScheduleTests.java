@@ -56,17 +56,15 @@ final class ScheduleTests {
             Rescheduler.recalc(p);
             eq(d(5), t.planEnd, "月 6 + 火 6 + (水は休み) + 木 6");
         });
-        run("同じ担当者のタスクは 1 日の稼働時間を超えない(稼働を共有する)", () -> {
+        run("同じ担当者のタスクが重なっても、各タスクは単独で稼働時間を使う(終了日は他に影響されない)", () -> {
             Project p = project("A");
             Task t1 = leaf(p, "1", 8, "A", d(2));
             Task t2 = leaf(p, "2", 8, "A", d(2)); // 同じ日に開始
             Rescheduler.recalc(p);
-            eq(d(2), t1.planEnd, "先に処理した 1 は月曜に終わる");
-            eq(d(3), t2.planEnd, "2 は月曜が埋まっているので火曜に終わる");
+            eq(d(2), t1.planEnd, "1 は月曜に終わる");
+            eq(d(2), t2.planEnd, "2 も月曜に終わる(その日の合計は 16h で、稼働超過になる)");
             ResourceAllocator.Result r = ResourceAllocator.allocate(p);
-            for (double h : r.memberLoad().get("A").values()) {
-                check(h <= 8 + 1e-9, "1 日 8h を超えない: " + h);
-            }
+            near(16, r.memberLoad().get("A").get(d(2)), "月曜の合計");
         });
         run("工数 0、担当者不明、担当なしの扱い", () -> {
             Project p = project("A");

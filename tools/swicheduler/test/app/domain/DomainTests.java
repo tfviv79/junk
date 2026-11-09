@@ -10,6 +10,7 @@ public final class DomainTests {
         PlannerTests.all();
         EditorTests.all();
         ResourceTests.all();
+        WorkloadTests.all();
         ReportTests.all();
     }
 }

@@ -127,6 +127,19 @@ public final class WbsTree {
         return rows;
     }
 
+    /** 条件に合う葉と、その祖先(親)の集合。絞り込み表示で、階層の文脈を残すために使う。 */
+    public Set<Task> withAncestors(java.util.function.Predicate<Task> leafMatch) {
+        Set<Task> result = new HashSet<>();
+        for (Task t : all) {
+            if (isLeaf(t) && leafMatch.test(t)) {
+                for (Task x = t; x != null; x = parent(x)) {
+                    result.add(x);
+                }
+            }
+        }
+        return result;
+    }
+
     private Task findParent(Task t) {
         String s = t.id;
         while (s.indexOf('.') >= 0) {

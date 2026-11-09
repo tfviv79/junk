@@ -2,25 +2,28 @@ package app.domain;
 
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * 担当者の稼働時間に基づいて、タスクの工数を日ごとに割り当てる。
+ * 担当者の稼働時間に基づいて、タスクの工数を日ごとの時間に割り当てる。
  *
- * <p>担当者ごとに、開始日の早い順(同じなら ID 順)にタスクを 1 つずつ処理する。各タスクは開始日から、
- * その日の稼働時間のうち「先に処理したタスクが使った残り」を使って工数を消化し、最後に稼働した日が終了日になる。
- * したがって、担当者の 1 日の稼働時間を超えて割り当てることはない。
+ * <p>各タスクは「単独で」処理する: 開始日から、担当者のその日の稼働時間いっぱいを使って工数を消化し、
+ * 最後に稼働した日が終了日になる(休日・個別調整の休みの日は飛ばす)。他のタスクの影響は受けないので、
+ * 同じ担当者のタスクが重なれば、その日の合計が稼働時間を超える(= 稼働超過。{@link Workload} が検出する)。
  */
 public final class ResourceAllocator {
 
     public static final double EPS = 1e-9;
     public static final int HORIZON_DAYS = 3660;
+
+    /**
+     * @param hours    日付 → その日に割り当てた時間
+     * @param end      最後に稼働する日(工数 0 なら開始日)
+     * @param complete 工数をすべて割り当てられたか(稼働日がなければ false)
+     */
+    public record Profile(TreeMap<LocalDate, Double> hours, LocalDate end, boolean complete) { }
 
     /**
      * @param profiles   タスク ID → (日付 → その日に割り当てた時間)
@@ -33,53 +36,50 @@ public final class ResourceAllocator {
 
     private ResourceAllocator() {}
 
+    /** start から、担当者の稼働時間いっぱいを使って effort を消化したときの、日ごとの時間。 */
+    public static Profile soloProfile(Project p, Member m, LocalDate start, double effort) {
+        TreeMap<LocalDate, Double> hours = new TreeMap<>();
+        if (effort <= EPS) {
+            return new Profile(hours, start, true);
+        }
+        double remaining = effort;
+        LocalDate day = start;
+        LocalDate end = start;
+        for (int i = 0; i < HORIZON_DAYS && remaining > EPS; i++) {
+            double cap = p.capacity(m, day);
+            if (cap > EPS) {
+                double take = Math.min(cap, remaining);
+                hours.put(day, take);
+                remaining -= take;
+                end = day;
+            }
+            day = day.plusDays(1);
+        }
+        return new Profile(hours, end, remaining <= EPS);
+    }
+
     public static Result allocate(Project p) {
         WbsTree tree = WbsTree.of(p.tasks);
-        Map<String, List<Task>> byMember = new LinkedHashMap<>();
-        for (Task t : tree.all()) {
-            if (tree.isLeaf(t) && t.assignee != null && t.effort != null && t.planStart != null
-                    && p.member(t.assignee) != null) {
-                byMember.computeIfAbsent(t.assignee, k -> new ArrayList<>()).add(t);
-            }
-        }
         Map<String, TreeMap<LocalDate, Double>> profiles = new HashMap<>();
         Map<String, TreeMap<LocalDate, Double>> loads = new HashMap<>();
         Map<String, LocalDate> ends = new HashMap<>();
-
-        for (Map.Entry<String, List<Task>> e : byMember.entrySet()) {
-            Member m = p.member(e.getKey());
-            TreeMap<LocalDate, Double> load = new TreeMap<>();
-            loads.put(m.name, load);
-            List<Task> list = e.getValue();
-            list.sort(Comparator.comparing((Task t) -> t.planStart)); // 安定ソート: 同じ開始日は ID 順のまま
-            for (Task t : list) {
-                TreeMap<LocalDate, Double> profile = new TreeMap<>();
-                profiles.put(t.id, profile);
-                if (t.effort <= EPS) {
-                    ends.put(t.id, t.planStart); // 工数 0 は開始日に終わる
-                    continue;
-                }
-                double remaining = t.effort;
-                LocalDate day = t.planStart;
-                for (int i = 0; i < HORIZON_DAYS && remaining > EPS; i++) {
-                    double free = p.capacity(m, day) - load.getOrDefault(day, 0.0);
-                    if (free > EPS) {
-                        double take = Math.min(free, remaining);
-                        profile.put(day, take);
-                        load.merge(day, take, Double::sum);
-                        remaining -= take;
-                        if (remaining <= EPS) {
-                            ends.put(t.id, day);
-                        }
-                    }
-                    day = day.plusDays(1);
-                }
+        for (Task t : tree.all()) {
+            Member m = p.member(t.assignee);
+            if (!tree.isLeaf(t) || m == null || t.effort == null || t.planStart == null) {
+                continue;
+            }
+            Profile pr = soloProfile(p, m, t.planStart, t.effort);
+            profiles.put(t.id, pr.hours());
+            TreeMap<LocalDate, Double> load = loads.computeIfAbsent(m.name, k -> new TreeMap<>());
+            pr.hours().forEach((d, h) -> load.merge(d, h, Double::sum));
+            if (pr.complete()) {
+                ends.put(t.id, pr.end());
             }
         }
         return new Result(profiles, loads, ends);
     }
 
-    /** from〜to(両端を含む)の稼働時間の合計(他のタスクの割り当ては考慮しない)。 */
+    /** from〜to(両端を含む)の稼働時間の合計。 */
     public static double capacityBetween(Project p, Member m, LocalDate from, LocalDate to) {
         double sum = 0;
         for (LocalDate d = from; !d.isAfter(to); d = d.plusDays(1)) {

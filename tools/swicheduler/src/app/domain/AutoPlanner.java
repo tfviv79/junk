@@ -15,19 +15,21 @@ import java.util.TreeMap;
  * 空いている項目(担当・予定開始日・予定終了日)を自動で埋める。
  *
  * <p>対象は「タスク名と工数があり、未完了(進捗 100% でなく実績終了日もない)」の葉タスク。
- * 担当者の日ごとの稼働時間(祝日・個別調整を含む)から、すでに割り当て済みのタスクが使っている分を引いた
- * 残りの範囲で工数を割り当てる。1 日の稼働時間は超えない。
+ * 各タスクは開始日から担当者の稼働時間いっぱいを使うので({@link ResourceAllocator#soloProfile})、
+ * すでに割り当て済みのタスクと合わせて、どの日も担当者の稼働時間を超えない最も早い開始日に置く。
+ * タスクは稼働日が途切れずに続く(別のタスクで埋まった日をまたがない)。小さなタスクは、
+ * 合計が稼働時間に収まる限り同じ日に並べる。
  *
- * <p>稼働は細切れにしない: タスクは、稼働日が途切れずに続く(別のタスクで埋まった稼働日をまたがない)
- * 最も早い開始日に置く。担当が空なら、終了が最も早くなる担当者を選ぶ(同じなら、同じ親の別タスクや
- * 先行タスクの担当者を優先し、次に割り当て工数が少ない人)。依存関係があれば先行タスクの終了後に置く。
+ * <p>担当が空なら、終了が最も早くなる担当者を選ぶ(同じなら、同じ親の別タスクや先行タスクの担当者を優先し、
+ * 次に割り当て工数が少ない人)。依存関係があれば先行タスクの終了後に置く。開始日が決まっているタスクは
+ * 開始日を動かさず、その日に超過しない担当者を優先する。
  */
 public final class AutoPlanner {
 
     /** @param filled 埋めたタスクの ID  @param skipped 埋められなかったタスクの ID → 理由 */
     public record Result(List<String> filled, Map<String, String> skipped) { }
 
-    private record Placement(LocalDate start, LocalDate end, TreeMap<LocalDate, Double> alloc) { }
+    private record Placement(LocalDate start, LocalDate end, TreeMap<LocalDate, Double> alloc, boolean fits) { }
 
     private record Candidate(Member member, Placement placement, boolean preferred, double load, int index) { }
 
@@ -122,7 +124,8 @@ public final class AutoPlanner {
                 continue;
             }
             Candidate best = options.stream().min(Comparator
-                    .comparing((Candidate c) -> c.placement().end())
+                    .comparing((Candidate c) -> !c.placement().fits()) // 稼働超過にならない配置を優先
+                    .thenComparing(c -> c.placement().end())
                     .thenComparing(c -> !c.preferred())
                     .thenComparingDouble(Candidate::load)
                     .thenComparingInt(Candidate::index)).get();
@@ -159,57 +162,39 @@ public final class AutoPlanner {
         return remaining.get(0); // 循環などで決まらないときは先頭
     }
 
+    /**
+     * m さんに effort を置く場所を探す。開始日が決まっていれば(fixedStart)その日から、そうでなければ
+     * earliest 以降で、どの日も稼働時間を超えない最も早い稼働日から。置けなければ null。
+     */
     private static Placement place(Project p, Member m, double effort, LocalDate earliest, boolean fixedStart,
             TreeMap<LocalDate, Double> used, LocalDate limit) {
-        double eps = ResourceAllocator.EPS;
-        if (fixedStart) { // 開始日が決まっている: その日から、空いている稼働を順に使う(途切れても仕方ない)
-            TreeMap<LocalDate, Double> alloc = new TreeMap<>();
-            double remaining = effort;
-            LocalDate end = earliest;
-            for (LocalDate d = earliest; remaining > eps && d.isBefore(limit); d = d.plusDays(1)) {
-                double free = p.capacity(m, d) - used.getOrDefault(d, 0.0);
-                if (free > eps) {
-                    double take = Math.min(free, remaining);
-                    alloc.put(d, take);
-                    remaining -= take;
-                    end = d;
-                }
-            }
-            return remaining > eps ? null : new Placement(earliest, end, alloc);
+        if (fixedStart) {
+            ResourceAllocator.Profile pr = ResourceAllocator.soloProfile(p, m, earliest, effort);
+            return pr.complete() ? new Placement(earliest, pr.end(), pr.hours(), fits(p, m, pr.hours(), used)) : null;
         }
-        LocalDate s = earliest;
-        while (s.isBefore(limit)) {
-            LocalDate start = s; // 空きのある最初の日
-            while (start.isBefore(limit) && p.capacity(m, start) - used.getOrDefault(start, 0.0) <= eps) {
-                start = start.plusDays(1);
+        for (LocalDate s = earliest; s.isBefore(limit); s = s.plusDays(1)) {
+            if (p.capacity(m, s) <= ResourceAllocator.EPS) {
+                continue; // 休みの日からは始めない
             }
-            if (!start.isBefore(limit)) {
+            ResourceAllocator.Profile pr = ResourceAllocator.soloProfile(p, m, s, effort);
+            if (!pr.complete()) {
                 return null;
             }
-            TreeMap<LocalDate, Double> alloc = new TreeMap<>();
-            double remaining = effort;
-            LocalDate end = start;
-            LocalDate gap = null;
-            for (LocalDate d = start; remaining > eps && d.isBefore(limit); d = d.plusDays(1)) {
-                double cap = p.capacity(m, d);
-                if (cap <= eps) {
-                    continue; // 休みの日はまたいでよい
-                }
-                double free = cap - used.getOrDefault(d, 0.0);
-                if (free <= eps) {
-                    gap = d; // 稼働日なのに他のタスクで埋まっている = 途切れる
-                    break;
-                }
-                double take = Math.min(free, remaining);
-                alloc.put(d, take);
-                remaining -= take;
-                end = d;
+            if (fits(p, m, pr.hours(), used)) {
+                return new Placement(s, pr.end(), pr.hours(), true);
             }
-            if (gap == null) {
-                return remaining > eps ? null : new Placement(start, end, alloc);
-            }
-            s = gap.plusDays(1); // この開始日では途切れるので、埋まっている日の後ろから探し直す
         }
         return null;
+    }
+
+    /** すでに割り当て済みの時間(used)に加えても、どの日も稼働時間を超えないか。 */
+    private static boolean fits(Project p, Member m, TreeMap<LocalDate, Double> hours, TreeMap<LocalDate, Double> used) {
+        for (Map.Entry<LocalDate, Double> e : hours.entrySet()) {
+            double total = used.getOrDefault(e.getKey(), 0.0) + e.getValue();
+            if (Workload.isOver(total, p.capacity(m, e.getKey()))) {
+                return false;
+            }
+        }
+        return true;
     }
 }

@@ -40,11 +40,13 @@ public final class SampleData {
         Task t11 = task("1.1", "ヒアリング", 8.0, "田中", d11, 100);
         t11.actualStart = d11;
         t11.actualEnd = d11;
+        t11.actualEffort = 6.0;
         p.tasks.add(t11);
         Task t12 = task("1.2", "要件まとめ", 16.0, "田中", d12, 100);
         t12.deps.add("1.1");
         t12.actualStart = d12;
         t12.actualEnd = lateEnd;
+        t12.actualEffort = 20.0; // 見積(16h)より多くかかった
         p.tasks.add(t12);
 
         Task t2 = task("2", "設計", null, null, null, 0);
@@ -52,6 +54,7 @@ public final class SampleData {
         p.tasks.add(t2);
         Task t21 = task("2.1", "基本設計", 24.0, "田中", base.plusDays(4), 60);
         t21.actualStart = lateEnd; // 今週着手
+        t21.actualEffort = 10.0;
         p.tasks.add(t21);
         Task t22 = task("2.2", "詳細設計", 24.0, "佐藤", null, 0);
         t22.deps.add("2.1");

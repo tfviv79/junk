@@ -81,6 +81,38 @@ final class StructureTests {
             eq(100, par.progress, "全部完了なら 100%");
             eq(d(5), par.actualEnd, "実績終了は最も遅い子");
         });
+        run("親の実工数は子の合計。入力のない子は数えない", () -> {
+            Project p = project("A");
+            Task par = parent(p, "1");
+            Task c1 = leaf(p, "1.1", 8, "A", d(2));
+            Task c2 = leaf(p, "1.2", 8, "A", d(3));
+            Rollup.apply(p);
+            eq(null, par.actualEffort, "どの子も未入力なら未入力");
+            c1.actualEffort = 6.5;
+            Rollup.apply(p);
+            near(6.5, par.actualEffort, "入力のある子だけ");
+            c2.actualEffort = 10.0;
+            Rollup.apply(p);
+            near(16.5, par.actualEffort, "合計");
+        });
+        run("担当者での絞り込み: 条件に合う葉と、その親だけ残す", () -> {
+            Project p = project("A", "B");
+            parent(p, "1");
+            leaf(p, "1.1", 8, "A", d(2));
+            leaf(p, "1.2", 8, "B", d(2));
+            parent(p, "2");
+            leaf(p, "2.1", 8, "B", d(2));
+            leaf(p, "3", 8, null, null);
+            WbsTree tree = WbsTree.of(p.tasks);
+            Set<Task> a = tree.withAncestors(t -> "A".equals(t.assignee));
+            eq(List.of("1", "1.1"), tree.all().stream().filter(a::contains).map(t -> t.id).toList(), "A さん");
+            Set<Task> b = tree.withAncestors(t -> "B".equals(t.assignee));
+            eq(List.of("1", "1.2", "2", "2.1"), tree.all().stream().filter(b::contains).map(t -> t.id).toList(), "B さん");
+            Set<Task> none = tree.withAncestors(t -> t.assignee == null);
+            eq(List.of("3"), tree.all().stream().filter(none::contains).map(t -> t.id).toList(), "未割当");
+            eq(List.of("1", "1.2"), tree.visible(Set.of()).stream().filter(b::contains).filter(t -> t.id.startsWith("1")).map(t -> t.id).toList(),
+                    "表示行との組み合わせ");
+        });
         run("依存: 親の依存は子孫に効き、循環は検出される", () -> {
             Project p = project("A");
             parent(p, "1");

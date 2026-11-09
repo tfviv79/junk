@@ -107,8 +107,7 @@ public final class GanttPanel extends JPanel implements Screen {
 
         // 左のグリッドを「行ヘッダー」にすると、横スクロールしても固定され、縦スクロールは連動する
         scroll.setColumnHeaderView(dateHeader);
-        scroll.setRowHeaderView(table);
-        scroll.setCorner(JScrollPane.UPPER_LEFT_CORNER, table.getTableHeader());
+        RowHeaders.install(scroll, table);
         scroll.getVerticalScrollBar().setUnitIncrement(ROW_H);
         scroll.getHorizontalScrollBar().setUnitIncrement(DAY_W * 7);
         scroll.getViewport().setBackground(UIManager.getColor("Table.background"));

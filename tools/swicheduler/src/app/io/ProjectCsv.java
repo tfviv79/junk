@@ -23,7 +23,7 @@ import java.util.Set;
  * MEMBER,名前,時間/日,勤務曜日(月火水木金土日のうち)
  * ADJUST,担当者名,日付,稼働時間,メモ
  * HOLIDAY,日付,名称
- * TASK,ID,名前,工数,担当,予定開始,予定終了,進捗,実績開始,実績終了,依存(カンマ区切り)
+ * TASK,ID,名前,工数,担当,予定開始,予定終了,進捗,実績開始,実績終了,依存(カンマ区切り),実工数
  * </pre>
  * 以前のガントの形式(1 行目が「ID,タスク名,開始,終了,依存」)も読み込める。
  */
@@ -58,7 +58,8 @@ public final class ProjectCsv {
         for (Task t : WbsTree.of(p.tasks).all()) {
             rows.add(new String[] {"TASK", t.id, t.name, t.effort == null ? "" : num(t.effort),
                 t.assignee == null ? "" : t.assignee, date(t.planStart), date(t.planEnd), String.valueOf(t.progress),
-                date(t.actualStart), date(t.actualEnd), String.join(",", t.deps)});
+                date(t.actualStart), date(t.actualEnd), String.join(",", t.deps),
+                t.actualEffort == null ? "" : num(t.actualEffort)});
         }
         return rows;
     }
@@ -112,6 +113,9 @@ public final class ProjectCsv {
                         t.actualEnd = parseDate(r[9]);
                         if (r.length > 10) {
                             t.deps.addAll(WbsEditor.splitIds(r[10]));
+                        }
+                        if (r.length > 11 && !r[11].isBlank()) {
+                            t.actualEffort = Double.parseDouble(r[11].trim());
                         }
                         p.tasks.add(t);
                     }

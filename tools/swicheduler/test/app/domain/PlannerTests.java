@@ -30,10 +30,10 @@ final class PlannerTests {
             eq(d(2), t2.planStart, "2 の開始");
             eq(d(3), t2.planEnd, "2 の終了");
         });
-        run("担当者の 1 日の稼働時間を超えない", () -> {
+        run("担当者の 1 日の稼働時間を超えない(超えるタスクは別の日に置く)", () -> {
             Project p = project("A");
             for (int i = 1; i <= 6; i++) {
-                leaf(p, String.valueOf(i), 5, null, null); // 5h × 6 = 30h
+                leaf(p, String.valueOf(i), 5, null, null); // 5h は 2 つ並べると 8h を超えるので、1 日 1 つ
             }
             AutoPlanner.fill(p, d(2));
             for (Map.Entry<String, TreeMap<LocalDate, Double>> e : ResourceAllocator.allocate(p).memberLoad().entrySet()) {
@@ -43,7 +43,8 @@ final class PlannerTests {
                 }
             }
             LocalDate last = p.tasks.stream().map(t -> t.planEnd).max(LocalDate::compareTo).get();
-            eq(d(5), last, "30h は 月 8 + 火 8 + 水 8 + 木 6 で木曜に終わる");
+            eq(d(9), last, "月・火・水・木・金・翌月曜に 1 つずつ");
+            check(Workload.overloadedTaskIds(p).isEmpty(), "稼働超過のタスクはない");
         });
         run("稼働を細切れにしない(途切れる空きは使わず、続けて取れる日から始める)", () -> {
             Project p = project("A");
@@ -56,14 +57,25 @@ final class PlannerTests {
             eq(d(4), y.planStart, "月曜の空き 4h は、火曜が埋まっていて途切れるので使わない");
             eq(d(5), y.planEnd, "水・木で 16h");
         });
-        run("日をまたぐ部分的な空きは、途切れなければ使う", () -> {
+        run("半分だけ空いた日からは始めない(その日の稼働を超えてしまうため)", () -> {
             Project p = project("A");
             leaf(p, "X", 4, "A", d(2));   // 月曜の半分だけ使用
             Task y = leaf(p, "Y", 16, "A", null);
             Rescheduler.recalc(p);
             AutoPlanner.fill(p, d(2));
-            eq(d(2), y.planStart, "月曜の空き 4h から始める");
-            eq(d(4), y.planEnd, "月 4 + 火 8 + 水 4");
+            eq(d(3), y.planStart, "月曜は 4h しか空いておらず、Y は初日に 8h 使うので、火曜から");
+            eq(d(4), y.planEnd, "火・水");
+        });
+        run("小さなタスクは、合計が稼働時間に収まる限り同じ日に並べる", () -> {
+            Project p = project("A");
+            Task a = leaf(p, "1", 4, null, null);
+            Task b = leaf(p, "2", 4, null, null);
+            Task c = leaf(p, "3", 4, null, null);
+            AutoPlanner.fill(p, d(2));
+            eq(d(2), a.planStart, "1");
+            eq(d(2), b.planStart, "2 は同じ日(4 + 4 = 8h)");
+            eq(d(3), c.planStart, "3 は満杯なので翌日");
+            check(Workload.overloadedTaskIds(p).isEmpty(), "稼働超過なし");
         });
         run("依存関係があれば先行タスクの終了後に置く", () -> {
             Project p = project("A", "B");

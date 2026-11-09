@@ -19,6 +19,8 @@ public final class Rollup {
             }
             double effort = 0;
             boolean anyEffort = false;
+            double actualEffort = 0;
+            boolean anyActualEffort = false;
             LocalDate planStart = null;
             LocalDate planEnd = null;
             LocalDate actualStart = null;
@@ -33,6 +35,10 @@ public final class Rollup {
                     effort += c.effort;
                     anyEffort = true;
                 }
+                if (c.actualEffort != null) {
+                    actualEffort += c.actualEffort;
+                    anyActualEffort = true;
+                }
                 weighted += w * prog;
                 plain += prog;
                 planStart = min(planStart, c.planStart);
@@ -45,6 +51,7 @@ public final class Rollup {
             }
             t.assignee = null;
             t.effort = anyEffort ? effort : null;
+            t.actualEffort = anyActualEffort ? actualEffort : null;
             t.planStart = planStart;
             t.planEnd = planEnd;
             t.actualStart = actualStart;

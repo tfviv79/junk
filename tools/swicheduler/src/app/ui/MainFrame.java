@@ -40,6 +40,7 @@ public class MainFrame extends JFrame {
     private final List<Screen> screens = List.of(
             new WbsPanel(session),
             new GanttPanel(session),
+            new WorkloadPanel(session),
             new BurnUpPanel(session),
             new MembersPanel(session),
             new HolidaysPanel(session));

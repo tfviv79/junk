@@ -6,12 +6,14 @@ import app.domain.PlanActual;
 import app.domain.Project;
 import app.domain.Rescheduler;
 import app.domain.Task;
+import app.domain.Workload;
 import app.domain.WbsEditor;
 import app.domain.WbsTree;
 import app.io.CsvIO;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
+import java.awt.FlowLayout;
 import java.awt.Toolkit;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.Transferable;
@@ -26,6 +28,7 @@ import javax.swing.Action;
 import javax.swing.DefaultCellEditor;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
+import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
@@ -42,23 +45,32 @@ import javax.swing.table.DefaultTableCellRenderer;
 public final class WbsPanel extends JPanel implements Screen {
 
     private static final String[] COLUMNS = {
-        "ID", "タスク名", "担当", "工数(h)", "予定開始", "予定終了", "進捗(%)", "実績開始", "実績終了", "遅れ(日)", "依存ID"};
+        "ID", "タスク名", "担当", "工数(h)", "実工数(h)", "予定開始", "予定終了", "進捗(%)", "実績開始", "実績終了",
+        "遅れ(日)", "依存ID"};
     private static final int C_ID = 0;
     private static final int C_NAME = 1;
     private static final int C_ASSIGNEE = 2;
     private static final int C_EFFORT = 3;
-    private static final int C_START = 4;
-    private static final int C_END = 5;
-    private static final int C_PROGRESS = 6;
-    private static final int C_ACT_START = 7;
-    private static final int C_ACT_END = 8;
-    private static final int C_DELAY = 9;
-    private static final int C_DEPS = 10;
+    private static final int C_ACT_EFFORT = 4;
+    private static final int C_START = 5;
+    private static final int C_END = 6;
+    private static final int C_PROGRESS = 7;
+    private static final int C_ACT_START = 8;
+    private static final int C_ACT_END = 9;
+    private static final int C_DELAY = 10;
+    private static final int C_DEPS = 11;
+
+    private static final String FILTER_ALL = "(すべて)";
+    private static final String FILTER_UNASSIGNED = "(未割当)";
 
     private final ProjectSession session;
     private final WbsTableModel model = new WbsTableModel();
     private final JTable table = new JTable(model);
     private final JComboBox<String> assigneeCombo = new JComboBox<>();
+    private final JComboBox<String> filterCombo = new JComboBox<>();
+    private final JLabel countLabel = new JLabel();
+    private String filterKey;       // null = すべて、"" = 未割当、それ以外 = その担当者
+    private boolean updatingFilter; // コンボの中身を入れ替えている間は、選択イベントを無視する
 
     public WbsPanel(ProjectSession session) {
         super(new BorderLayout());
@@ -68,7 +80,7 @@ public final class WbsPanel extends JPanel implements Screen {
         table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
         table.putClientProperty("terminateEditOnFocusLost", Boolean.TRUE);
         table.setFillsViewportHeight(true);
-        int[] widths = {52, 200, 76, 64, 92, 92, 64, 92, 92, 64, 90};
+        int[] widths = {52, 200, 76, 64, 72, 92, 92, 64, 92, 92, 64, 90};
         for (int i = 0; i < widths.length; i++) {
             table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
         }
@@ -82,6 +94,21 @@ public final class WbsPanel extends JPanel implements Screen {
         // JTable 標準の貼り付けは何もしないので、Ctrl+V (Mac は Cmd+V) を TSV 貼り付けに差し替える
         table.getActionMap().put("paste", Screen.action("paste", this::paste));
 
+        filterCombo.addActionListener(e -> {
+            if (updatingFilter) {
+                return;
+            }
+            commitEdits();
+            int i = filterCombo.getSelectedIndex();
+            filterKey = i <= 0 ? null : i == 1 ? "" : (String) filterCombo.getSelectedItem();
+            model.refresh();
+        });
+        JPanel filterBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        filterBar.add(new JLabel("担当者で絞り込み:"));
+        filterBar.add(filterCombo);
+        filterBar.add(countLabel);
+
+        add(filterBar, BorderLayout.NORTH);
         add(new JScrollPane(table), BorderLayout.CENTER);
         session.addListener(this::refresh);
         refresh();
@@ -105,6 +132,9 @@ public final class WbsPanel extends JPanel implements Screen {
                 Screen.action("タスク分割...", this::splitTask),
                 Screen.action("タスク削除", this::deleteTasks),
                 Screen.action("自動割当(空き項目を埋める)", this::autoFill),
+                Screen.action("担当者の絞り込みを解除", () -> {
+                    filterCombo.setSelectedIndex(0);
+                }),
                 Screen.action("貼り付け (TSV)",
                         KeyStroke.getKeyStroke(KeyEvent.VK_V, Screen.shortcutMask()), this::paste),
                 Screen.action("すべて展開", () -> {
@@ -134,9 +164,24 @@ public final class WbsPanel extends JPanel implements Screen {
     private void refresh() {
         assigneeCombo.removeAllItems();
         assigneeCombo.addItem("");
+        updatingFilter = true;
+        filterCombo.removeAllItems();
+        filterCombo.addItem(FILTER_ALL);
+        filterCombo.addItem(FILTER_UNASSIGNED);
+        int selected = filterKey == null ? 0 : filterKey.isEmpty() ? 1 : -1;
         for (Member m : session.project().members) {
             assigneeCombo.addItem(m.name);
+            filterCombo.addItem(m.name);
+            if (m.name.equals(filterKey)) {
+                selected = filterCombo.getItemCount() - 1;
+            }
         }
+        if (selected < 0) { // 絞り込み中の担当者が削除された
+            filterKey = null;
+            selected = 0;
+        }
+        filterCombo.setSelectedIndex(selected);
+        updatingFilter = false;
         model.refresh();
     }
 
@@ -306,6 +351,7 @@ public final class WbsPanel extends JPanel implements Screen {
             case C_NAME -> e.setName(id, s);
             case C_ASSIGNEE -> e.setAssignee(id, s);
             case C_EFFORT -> e.setEffort(id, s);
+            case C_ACT_EFFORT -> e.setActualEffort(id, s);
             case C_START -> e.setPlanStart(id, s);
             case C_END -> e.setPlanEnd(id, s);
             case C_PROGRESS -> e.setProgress(id, s);
@@ -322,12 +368,25 @@ public final class WbsPanel extends JPanel implements Screen {
 
         private WbsTree tree = WbsTree.of(List.of());
         private List<Task> rows = List.of();
+        private Set<String> overloaded = Set.of();
 
         void refresh() {
             Project p = session.project();
             tree = WbsTree.of(p.tasks);
-            rows = tree.visible(session.collapsed());
+            List<Task> visible = tree.visible(session.collapsed());
+            if (filterKey != null) { // 条件に合う葉と、その親だけ残す(親の値は全体の集計のまま)
+                String key = filterKey;
+                Set<Task> keep = tree.withAncestors(t -> key.isEmpty() ? t.assignee == null : key.equals(t.assignee));
+                visible = visible.stream().filter(keep::contains).toList();
+            }
+            rows = visible;
+            overloaded = Workload.overloadedTaskIds(p);
+            countLabel.setText(filterKey == null ? "" : "(" + rows.size() + " 行を表示中)");
             fireTableDataChanged();
+        }
+
+        boolean isOverloaded(int row) {
+            return overloaded.contains(rows.get(row).id);
         }
 
         Task taskAt(int row) {
@@ -378,6 +437,7 @@ public final class WbsPanel extends JPanel implements Screen {
                 case C_NAME -> t.name;
                 case C_ASSIGNEE -> t.assignee == null ? "" : t.assignee;
                 case C_EFFORT -> t.effort == null ? "" : number(t.effort);
+                case C_ACT_EFFORT -> t.actualEffort == null ? "" : number(t.actualEffort);
                 case C_START -> t.planStart == null ? "" : t.planStart.toString();
                 case C_END -> t.planEnd == null ? "" : t.planEnd.toString();
                 case C_PROGRESS -> String.valueOf(t.progress);
@@ -431,14 +491,25 @@ public final class WbsPanel extends JPanel implements Screen {
                 boolean focus, int row, int column) {
             super.getTableCellRendererComponent(t, value, selected, focus, row, column);
             int col = t.convertColumnIndexToModel(column);
-            setHorizontalAlignment(col == C_EFFORT || col == C_PROGRESS || col == C_DELAY ? RIGHT : LEFT);
+            setHorizontalAlignment(col == C_EFFORT || col == C_ACT_EFFORT || col == C_PROGRESS || col == C_DELAY
+                    ? RIGHT : LEFT);
+            setToolTipText(null);
             if (!selected) {
                 Color base = t.getBackground();
                 setBackground(model.isCellEditable(row, col) ? base
                         : new Color((int) (base.getRed() * 0.94), (int) (base.getGreen() * 0.94),
                                 (int) (base.getBlue() * 0.94)));
+                Task task = model.taskAt(row);
                 boolean late = col == C_DELAY && value != null && value.toString().startsWith("+");
-                setForeground(late ? new Color(0xd62728) : t.getForeground());
+                // 実工数が見積(工数)を超えている
+                boolean overBudget = col == C_ACT_EFFORT && task.actualEffort != null && task.effort != null
+                        && task.actualEffort > task.effort + 1e-9;
+                // 稼働超過の日に作業が割り当てられている(「担当者別稼働」画面で確認できる)
+                boolean overload = col == C_ASSIGNEE && model.isOverloaded(row);
+                setForeground(late || overBudget || overload ? new Color(0xd62728) : t.getForeground());
+                if (overload) {
+                    setToolTipText("この担当者は、稼働時間を超える日があります(「担当者別稼働」画面で確認できます)");
+                }
             }
             return this;
         }
