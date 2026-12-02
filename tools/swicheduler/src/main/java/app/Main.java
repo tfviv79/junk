@@ -9,14 +9,12 @@ public final class Main {
     private Main() {}
 
     public static void main(String[] args) {
-        // OS標準の見た目にする(失敗してもデフォルトの見た目で続行)
         try {
             UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
         } catch (Exception e) {
-            // ignore
+            e.printStackTrace();
         }
 
-        // Swing の UI は必ず EDT (Event Dispatch Thread) 上で作る
         SwingUtilities.invokeLater(() -> new MainFrame().setVisible(true));
     }
 }

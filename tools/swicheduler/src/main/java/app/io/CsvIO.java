@@ -18,6 +18,11 @@ public final class CsvIO {
 
     /** UTF-8 として読み、不正なバイト列なら Shift_JIS (windows-31j) として読み直す。 */
     public static List<String[]> read(Path path) throws IOException {
+        return read(path, ',');
+    }
+
+    /** UTF-8 として読み、不正なバイト列なら Shift_JIS (windows-31j) として読み直す。 */
+    public static List<String[]> read(Path path, char delimiter) throws IOException {
         byte[] bytes = Files.readAllBytes(path);
         String text;
         try {
@@ -29,18 +34,23 @@ public final class CsvIO {
         } catch (CharacterCodingException e) {
             text = new String(bytes, Charset.forName("windows-31j"));
         }
-        return parse(text);
+        return parse(text, delimiter);
     }
 
     /** UTF-8 (BOM なし) で書き出す。Excel で文字化けする場合は先頭に '\uFEFF' を付ける。 */
     public static void write(Path path, List<String[]> rows) throws IOException {
+        write(path, rows, ',');
+    }
+
+    /** UTF-8 (BOM なし) で書き出す。Excel で文字化けする場合は先頭に '\uFEFF' を付ける。 */
+    public static void write(Path path, List<String[]> rows, char delimiter) throws IOException {
         StringBuilder sb = new StringBuilder();
         for (String[] row : rows) {
             for (int i = 0; i < row.length; i++) {
                 if (i > 0) {
-                    sb.append(',');
+                    sb.append(delimiter);
                 }
-                sb.append(escape(row[i]));
+                sb.append(escape(row[i], delimiter));
             }
             sb.append('\n');
         }
@@ -50,6 +60,11 @@ public final class CsvIO {
     /** カンマ区切り。空行は読み飛ばす。 */
     public static List<String[]> parse(String text) {
         return parse(text, ',', true);
+    }
+
+    /** カンマ区切り。空行は読み飛ばす。 */
+    public static List<String[]> parse(String text, char delimiter) {
+        return parse(text, delimiter, true);
     }
 
     /**
@@ -110,11 +125,11 @@ public final class CsvIO {
         return rows;
     }
 
-    private static String escape(String s) {
+    private static String escape(String s, char delimiter) {
         if (s == null) {
             return "";
         }
-        if (s.indexOf(',') >= 0 || s.indexOf('"') >= 0 || s.indexOf('\n') >= 0 || s.indexOf('\r') >= 0) {
+        if (s.indexOf(delimiter) >= 0 || s.indexOf('"') >= 0 || s.indexOf('\n') >= 0 || s.indexOf('\r') >= 0) {
             return '"' + s.replace("\"", "\"\"") + '"';
         }
         return s;
