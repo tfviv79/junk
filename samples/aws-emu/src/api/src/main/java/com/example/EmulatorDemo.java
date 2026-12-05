@@ -2,7 +2,10 @@ package com.example;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import software.amazon.awssdk.core.internal.http.loader.DefaultSdkHttpClientBuilder;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.http.SdkHttpClient;
+import software.amazon.awssdk.http.SdkHttpConfigurationOption;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
@@ -23,12 +26,19 @@ import software.amazon.awssdk.services.sqs.model.DeleteMessageRequest;
 import software.amazon.awssdk.services.sqs.model.ReceiveMessageRequest;
 import software.amazon.awssdk.services.sqs.model.SendMessageRequest;
 import software.amazon.awssdk.services.sts.StsClient;
+import software.amazon.awssdk.utils.AttributeMap;
 
 public class EmulatorDemo {
 
     public static void main(String[] args) {
+
+        final AttributeMap attributeMap = AttributeMap.builder()
+            .put(SdkHttpConfigurationOption.TRUST_ALL_CERTIFICATES, true)
+            .build();
+        final SdkHttpClient sdkHttpClient = new DefaultSdkHttpClientBuilder().buildWithDefaults(attributeMap);
+
         // 1. 接続先確認
-        try (StsClient sts = StsClient.create()) {
+        try (StsClient sts = StsClient.builder().httpClient(sdkHttpClient).build()) {
             var identity = sts.getCallerIdentity();
             System.out.println("Connected Account: " + identity.account());
         }
@@ -37,7 +47,8 @@ public class EmulatorDemo {
         String bucketName = "java-demo-bucket";
         String key = "hello.txt";
 
-        try (S3Client s3 = S3Client.create()) {
+        // sdkHttpClientとforcePathStyleはローカル特有。(127.0.0.1アクセスだと問題ないか・・・ )
+        try (S3Client s3 = S3Client.builder().httpClient(sdkHttpClient).forcePathStyle(true).build()) {
             s3.createBucket(CreateBucketRequest.builder().bucket(bucketName).build());
 
             s3.putObject(
@@ -55,7 +66,7 @@ public class EmulatorDemo {
         // 3. DynamoDB の操作
         String tableName = "java-demo-table";
 
-        try (DynamoDbClient ddb = DynamoDbClient.create()) {
+        try (DynamoDbClient ddb = DynamoDbClient.builder().httpClient(sdkHttpClient).build()) {
             ddb.createTable(CreateTableRequest.builder()
                 .tableName(tableName)
                 .attributeDefinitions(AttributeDefinition.builder()
@@ -90,7 +101,7 @@ public class EmulatorDemo {
         // 4. SQS の操作
         String queueName = "java-demo-queue";
 
-        try (SqsClient sqs = SqsClient.create()) {
+        try (SqsClient sqs = SqsClient.builder().httpClient(sdkHttpClient).build()) {
             // キューの作成
             String queueUrl = sqs.createQueue(CreateQueueRequest.builder()
                 .queueName(queueName)

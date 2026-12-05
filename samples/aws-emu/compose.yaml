@@ -1,17 +1,17 @@
 services:
-  aws_emulator:
+  awsemulator:
     build:
-      context: ./docker/aws_emulator/
+      context: ./docker/awsemulator/
       dockerfile: ./Dockerfile
     environment:
       EMULATOR_TELEMETRY: "off"
     volumes:
       - .aws/emulator:/home/emulator/.aws/emulator
-      - ./src/aws_emulator:/home/emulator/bin
+      - ./src/awsemulator:/home/emulator/bin
     mem_limit: 2g
     memswap_limit: 2g
   api:
-    network_mode: "service:aws_emulator"
+    #network_mode: "service:awsemulator"
     build:
       context: ./docker/api/
       dockerfile: ./Dockerfile
